@@ -1,0 +1,23 @@
+{
+  "name": "ponte-whatsapp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ponte entre o Gestão Doutor Arla e o WhatsApp pareado por QR Code",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@hapi/boom": "^10.0.1",
+    "audio-decode": "^2.2.3",
+    "baileys": "^7.0.0-rc14",
+    "express": "^4.21.2",
+    "multer": "^1.4.5-lts.1",
+    "pino": "^9.5.0",
+    "qrcode": "^1.5.4"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
