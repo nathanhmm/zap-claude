@@ -111,16 +111,13 @@ sleep 2
 systemctl restart zap-mcp
 
 echo "==> nginx — só /mcp sai para a internet"
-cat > /etc/nginx/sites-available/zap-claude <<NGINX
-server {
-    listen 80;
-    server_name ${DOMINIO};
-
+CERT="/etc/letsencrypt/live/${DOMINIO}"
+ROTAS=$(cat <<ROTAS
     location = /saude {
         proxy_pass http://127.0.0.1:${PORTA_MCP};
     }
 
-    location ~ ^/(mcp|t/[^/]+/mcp)$ {
+    location ~ ^/(mcp|t/[^/]+/mcp)\$ {
         proxy_pass http://127.0.0.1:${PORTA_MCP};
         proxy_http_version 1.1;
         proxy_set_header Connection "";
@@ -133,14 +130,47 @@ server {
     }
 
     location / { return 404; }
+ROTAS
+)
+if [ -d "$CERT" ]; then
+    # Certificado já existe (segunda rodada em diante): escrevemos o HTTPS nós mesmos,
+    # senão o certbot não roda e o bloco 443 que ele tinha criado some.
+    cat > /etc/nginx/sites-available/zap-claude <<NGINX
+server {
+    listen 80;
+    server_name ${DOMINIO};
+    return 301 https://\$host\$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${DOMINIO};
+
+    ssl_certificate ${CERT}/fullchain.pem;
+    ssl_certificate_key ${CERT}/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+${ROTAS}
 }
 NGINX
+else
+    cat > /etc/nginx/sites-available/zap-claude <<NGINX
+server {
+    listen 80;
+    server_name ${DOMINIO};
+
+${ROTAS}
+}
+NGINX
+fi
 ln -sf /etc/nginx/sites-available/zap-claude /etc/nginx/sites-enabled/zap-claude
 nginx -t && systemctl reload nginx
 
 echo "==> Certificado HTTPS"
 command -v certbot >/dev/null || apt-get install -y -qq certbot python3-certbot-nginx >/dev/null
-if [ ! -d "/etc/letsencrypt/live/${DOMINIO}" ]; then
+if [ ! -d "$CERT" ]; then
     certbot --nginx -d "$DOMINIO" --non-interactive --agree-tos --register-unsafely-without-email --redirect \
         || echo "    (certbot falhou — confira se ${DOMINIO} aponta para esta VPS; o MCP segue em HTTP até resolver)"
 fi
