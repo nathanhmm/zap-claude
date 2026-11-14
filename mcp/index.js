@@ -275,13 +275,14 @@ function criarServidor() {
       inputSchema: { limite: z.number().int().min(1).max(50).default(15).describe('Quantas conversas') },
     },
     async ({ limite }) => {
+      // O histórico chega fora de ordem no pareamento: a última de cada conversa é a de maior data.
       const porConversa = new Map()
-      for (let i = mensagens.length - 1; i >= 0 && porConversa.size < limite; i--) {
-        const m = mensagens[i]
-        if (!porConversa.has(m.jid)) porConversa.set(m.jid, m)
+      for (const m of mensagens) {
+        const atual = porConversa.get(m.jid)
+        if (!atual || m.em > atual.em) porConversa.set(m.jid, m)
       }
       if (!porConversa.size) return texto('Ainda não recebi nenhuma mensagem pela ponte.')
-      const linhas = [...porConversa.values()].map(
+      const linhas = [...porConversa.values()].sort((a, b) => b.em - a.em).slice(0, limite).map(
         (m) => `• ${nomeDe(m.contato) || m.nome || m.contato} (${m.contato}) — ${quando(m.em)} ${m.minha ? '[eu]' : '[ele/ela]'} ${(m.texto || `[${m.formato}]`).slice(0, 80)}`
       )
       return texto(linhas.join('\n'))
@@ -300,7 +301,7 @@ function criarServidor() {
     },
     async ({ contato, limite }) => {
       const d = soDigitos(contato)
-      const lista = mensagens.filter((m) => (d && m.contato === d) || m.jid === contato).slice(-limite)
+      const lista = mensagens.filter((m) => (d && m.contato === d) || m.jid === contato).sort((a, b) => a.em - b.em).slice(-limite)
       if (!lista.length) return texto(`Nenhuma mensagem guardada com ${contato}.`)
       const nome = nomeDe(contato) || lista[0].nome || contato
       return texto(
