@@ -35,6 +35,12 @@ echo "==> Instalando na VPS ($DOMINIO)"
 "${SSH[@]}" "$VPS" "bash $DESTINO/instalar-vps.sh $DOMINIO"
 
 echo
-echo "==> Saúde pela internet"
-curl -s --max-time 10 "https://$DOMINIO/saude" || curl -s --max-time 10 "http://$DOMINIO/saude" || true
-echo
+echo "==> Saúde pela internet (HTTPS)"
+if curl -sS --max-time 10 "https://$DOMINIO/saude"; then
+    echo
+    echo "OK: https://$DOMINIO/mcp está no ar."
+else
+    echo
+    echo "ATENÇÃO: o HTTPS não respondeu. O MCP NÃO está acessível de fora."
+    exit 1
+fi

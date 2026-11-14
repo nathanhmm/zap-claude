@@ -143,8 +143,7 @@ server {
 }
 
 server {
-    listen 443 ssl;
-    http2 on;
+    listen 443 ssl http2;
     server_name ${DOMINIO};
 
     ssl_certificate ${CERT}/fullchain.pem;
@@ -166,7 +165,9 @@ ${ROTAS}
 NGINX
 fi
 ln -sf /etc/nginx/sites-available/zap-claude /etc/nginx/sites-enabled/zap-claude
-nginx -t && systemctl reload nginx
+nginx -t 2>&1 | grep -v "protocol options redefined" || true
+nginx -t >/dev/null 2>&1 || { echo "ERRO: o nginx recusou a configuração — nada foi recarregado."; exit 1; }
+systemctl reload nginx
 
 echo "==> Certificado HTTPS"
 command -v certbot >/dev/null || apt-get install -y -qq certbot python3-certbot-nginx >/dev/null
