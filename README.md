@@ -21,14 +21,22 @@ Claude ──HTTPS + token──> nginx ──> zap-mcp (127.0.0.1:3051) ──s
 
 ## Instalar / atualizar
 
+Pré-requisitos: uma VPS Ubuntu 22.04/24.04 com acesso root por chave SSH, e o
+[Claude Code](https://claude.com/claude-code) instalado no seu computador.
+
 ```bash
+cp deploy.conf.exemplo deploy.conf   # preencha VPS e KEY (e DOMINIO, se tiver um)
 ./deploy.sh
 ```
 
 Isso gera o token do MCP em `~/.config/zap-claude/token` (uma vez), copia o código
 para a VPS e roda `instalar-vps.sh` lá como root. Rodar de novo só atualiza.
-Para usar um domínio seu em vez do sslip.io, aponte um registro A para
-`179.236.251.209` e rode `DOMINIO=zap.seudominio.com.br ./deploy.sh`.
+Sem `DOMINIO`, o MCP sobe em `zap.<IP-com-traços>.sslip.io`, que funciona sem
+configurar DNS. Para usar um domínio seu, aponte um registro A para o IP da VPS
+e coloque-o em `deploy.conf`.
+
+Nos exemplos abaixo, troque `zap.179-236-251-209.sslip.io` pelo domínio que o
+deploy imprimir no final.
 
 ## Ligar no Claude Code (este Mac)
 

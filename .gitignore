@@ -3,3 +3,5 @@ node_modules/
 sessoes/
 dados/
 token.txt
+deploy.conf
+.DS_Store

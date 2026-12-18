@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
 # Sobe o zap-claude para a VPS e roda o instalador lá.
 #
-#   ./deploy.sh                       # usa os padrões abaixo
-#   DOMINIO=zap.seudominio.com.br ./deploy.sh
+#   cp deploy.conf.exemplo deploy.conf   # uma vez: VPS, chave SSH e (opcional) domínio
+#   ./deploy.sh
 #
 # O token do MCP nasce aqui, em ~/.config/zap-claude/token (só leitura sua), e
 # vai para a VPS uma única vez. Ele nunca é impresso no terminal.
 set -euo pipefail
 
-VPS="${VPS:-root@179.236.251.209}"
-KEY="${KEY:-$HOME/.ssh/gestao_deploy}"
-DOMINIO="${DOMINIO:-zap.179-236-251-209.sslip.io}"
-DESTINO="/root/zap-claude-src"
 AQUI="$(cd "$(dirname "$0")" && pwd)"
+# Configuração local (não vai para o git): copie deploy.conf.exemplo para deploy.conf e edite.
+[ -f "$AQUI/deploy.conf" ] && source "$AQUI/deploy.conf"
+
+VPS="${VPS:?defina VPS em deploy.conf (ex.: root@1.2.3.4)}"
+KEY="${KEY:-$HOME/.ssh/id_ed25519}"
+IP_VPS="${VPS#*@}"
+DOMINIO="${DOMINIO:-zap.${IP_VPS//./-}.sslip.io}"
+DESTINO="/root/zap-claude-src"
 TOKEN_ARQ="$HOME/.config/zap-claude/token"
 
 SSH=(ssh -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new)

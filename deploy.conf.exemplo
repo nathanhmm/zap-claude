@@ -1,0 +1,4 @@
+# Copie para deploy.conf e preencha. Este arquivo (deploy.conf) não vai para o git.
+VPS=root@1.2.3.4                      # usuário@IP da sua VPS Ubuntu (precisa ser root)
+KEY=$HOME/.ssh/id_ed25519             # chave SSH que entra nessa VPS
+# DOMINIO=zap.seudominio.com.br       # opcional: sem isso usa zap.<IP>.sslip.io (funciona sem DNS)
