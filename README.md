@@ -68,6 +68,10 @@ reinício. Se o celular ficar ~14 dias sem internet, precisa parear de novo.
 - `whatsapp_conversas_recentes` — últimas conversas, uma linha por contato
 - `whatsapp_mensagens` — histórico com um contato
 - `whatsapp_desconectar` — sai da sessão (só a pedido)
+- `whatsapp_lista_ver` / `whatsapp_lista_editar` — listas de contatos (ex.: "Parceiros MAP")
+- `whatsapp_enviar_lista` — a mesma mensagem para toda a lista, um por um, com intervalo
+  aleatório (`LOTE_MIN_SEG`/`LOTE_MAX_SEG`, padrão 5 a 15 s); `{nome}` vira o primeiro nome
+- `whatsapp_lote_status` — quem já recebeu, quem falhou, quem ficou pelo limite da hora
 
 ## Travas de segurança
 
