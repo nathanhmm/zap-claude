@@ -69,6 +69,9 @@ MCP_URL_PUBLICA=https://${DOMINIO}
 ARQUIVOS_MAX_MB=2048
 ENV
 fi
+# Chaves que instalações antigas não têm
+grep -q '^MCP_URL_PUBLICA=' "$RAIZ/mcp/.env" || echo "MCP_URL_PUBLICA=https://${DOMINIO}" >> "$RAIZ/mcp/.env"
+grep -q '^ARQUIVOS_MAX_MB=' "$RAIZ/mcp/.env" || echo "ARQUIVOS_MAX_MB=2048" >> "$RAIZ/mcp/.env"
 rm -f "$ORIGEM/token.txt"
 chmod 600 "$RAIZ"/ponte/.env "$RAIZ"/mcp/.env
 chown -R "$USUARIO:$USUARIO" "$RAIZ"
