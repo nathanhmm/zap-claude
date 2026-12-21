@@ -105,4 +105,6 @@ reinício. Se o celular ficar ~14 dias sem internet, precisa parear de novo.
 ssh -i ~/.ssh/gestao_deploy root@179.236.251.209 'systemctl status zap-ponte zap-mcp; tail -n 30 /opt/zap-claude/logs/zap-mcp.log'
 ```
 
-Logs em `/opt/zap-claude/logs/`. Segredos em `/opt/zap-claude/{ponte,mcp}/.env`.
+Logs em `/opt/zap-claude/logs/`, rodados pelo logrotate a cada 50 MB (5 cópias comprimidas). Segredos em `/opt/zap-claude/{ponte,mcp}/.env`.
+
+Se a ponte parar de receber mensagens (log cheio de `Bad MAC`), a sessão do WhatsApp corrompeu: pare a ponte, tire a pasta `/opt/zap-claude/sessoes/claude` **para fora** de `sessoes/` (a ponte carrega toda pasta que estiver lá como sessão), suba de novo e pareie com `whatsapp_conectar`. Grupos seguidos, listas e mensagens guardadas não se perdem.

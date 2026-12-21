@@ -66,6 +66,8 @@ const log = (nivel, msg, extra = {}) =>
 const contatos = new Map()
 /** @type {Array<{id:string, jid:string, contato:string, nome:string|null, minha:boolean, formato:string, texto:string|null, em:number}>} */
 let mensagens = []
+/** ids das mensagens em memória, para não guardar a mesma duas vezes */
+let idsMensagens = new Set()
 let estado = { conexao: 'desconhecido', numero: null, desde: null }
 /** @type {Record<string, Array<{numero:string, nome:string|null}>>} */
 let listas = {}
@@ -84,9 +86,24 @@ function carregar() {
     for (const c of JSON.parse(fs.readFileSync(ARQ_CONTATOS, 'utf8'))) contatos.set(c.numero, c)
   } catch { /* primeira vez */ }
   try {
+    // O histórico chega de novo a cada reconexão da ponte; a mesma mensagem (mesmo id) só conta uma vez.
     const linhas = fs.readFileSync(ARQ_MENSAGENS, 'utf8').split('\n').filter(Boolean)
-    mensagens = linhas.slice(-MAX_MENSAGENS).map((l) => JSON.parse(l))
+    const unicas = []
+    const vistos = new Set()
+    for (const l of linhas) {
+      let m
+      try { m = JSON.parse(l) } catch { continue }
+      if (m.id && vistos.has(m.id)) continue
+      if (m.id) vistos.add(m.id)
+      unicas.push(m)
+    }
+    if (unicas.length < linhas.length) {
+      fs.writeFileSync(ARQ_MENSAGENS, unicas.map((m) => JSON.stringify(m)).join('\n') + '\n')
+      log('info', 'mensagens repetidas removidas do arquivo', { antes: linhas.length, depois: unicas.length })
+    }
+    mensagens = unicas.slice(-MAX_MENSAGENS)
   } catch { /* primeira vez */ }
+  idsMensagens = new Set(mensagens.map((m) => m.id).filter(Boolean))
   try {
     estado = { ...estado, ...JSON.parse(fs.readFileSync(ARQ_ESTADO, 'utf8')) }
   } catch { /* primeira vez */ }
@@ -181,9 +198,15 @@ function lembrarContato({ numero, jid, nome, apelido, em }) {
 }
 
 function guardarMensagem(m) {
+  if (m.id && idsMensagens.has(m.id)) return false
   mensagens.push(m)
-  if (mensagens.length > MAX_MENSAGENS) mensagens = mensagens.slice(-MAX_MENSAGENS)
+  if (m.id) idsMensagens.add(m.id)
+  if (mensagens.length > MAX_MENSAGENS) {
+    mensagens = mensagens.slice(-MAX_MENSAGENS)
+    idsMensagens = new Set(mensagens.map((x) => x.id).filter(Boolean))
+  }
   fs.appendFileSync(ARQ_MENSAGENS, JSON.stringify(m) + '\n')
+  return true
 }
 
 const nomeDe = (numeroOuJid) => {
@@ -695,6 +718,7 @@ app.post('/webhooks/whatsapp-ponte', express.json({ limit: '30mb' }), (req, res)
         const grupo = Boolean(e.grupo) || ehGrupo(e.jid)
         if (grupo && !grupoSeguido(e.jid)) break
         if (grupo && e.grupoNome && !grupos.conhecidos[e.jid]) { grupos.conhecidos[e.jid] = { jid: e.jid, nome: e.grupoNome, participantes: null }; salvarGrupos() }
+        if (e.id && idsMensagens.has(e.id)) break // histórico re-sincronizado: já tenho esta
         guardarMensagem({
           id: e.id, jid: e.jid, contato: soDigitos(e.contato) || e.contato, nome: e.nome || null,
           minha: Boolean(e.minha), formato: e.formato || 'texto', texto: e.texto || null,

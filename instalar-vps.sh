@@ -115,6 +115,21 @@ systemctl restart zap-ponte
 sleep 2
 systemctl restart zap-mcp
 
+echo "==> Rotação dos logs (logrotate)"
+command -v logrotate >/dev/null || apt-get install -y -qq logrotate >/dev/null
+cat > /etc/logrotate.d/zap-claude <<ROT
+${RAIZ}/logs/*.log {
+    size 50M
+    rotate 5
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    su ${USUARIO} ${USUARIO}
+}
+ROT
+
 echo "==> nginx — só /mcp sai para a internet"
 CERT="/etc/letsencrypt/live/${DOMINIO}"
 ROTAS=$(cat <<ROTAS
