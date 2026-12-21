@@ -65,6 +65,8 @@ PONTE_SEGREDO=${SEGREDO}
 PONTE_SESSAO=claude
 DADOS=${RAIZ}/dados
 ENVIOS_POR_HORA=30
+MCP_URL_PUBLICA=https://${DOMINIO}
+ARQUIVOS_MAX_MB=2048
 ENV
 fi
 rm -f "$ORIGEM/token.txt"
@@ -117,7 +119,7 @@ ROTAS=$(cat <<ROTAS
         proxy_pass http://127.0.0.1:${PORTA_MCP};
     }
 
-    location ~ ^/(mcp|t/[^/]+/mcp)\$ {
+    location ~ ^/(mcp|t/[^/]+/(mcp|arquivos/[^/]+))\$ {
         proxy_pass http://127.0.0.1:${PORTA_MCP};
         proxy_http_version 1.1;
         proxy_set_header Connection "";

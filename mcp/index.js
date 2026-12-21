@@ -29,6 +29,10 @@ const SESSAO = process.env.PONTE_SESSAO || 'claude'
 const DADOS = process.env.DADOS || './dados'
 const ENVIOS_POR_HORA = Number(process.env.ENVIOS_POR_HORA || 30)
 const MAX_MENSAGENS = Number(process.env.MAX_MENSAGENS || 20000)
+// Arquivos recebidos (foto, áudio, documento) ficam em DADOS/arquivos até este total; depois só a etiqueta.
+const ARQUIVOS_MAX_BYTES = Number(process.env.ARQUIVOS_MAX_MB || 2048) * 1024 * 1024
+// Endereço público (https://dominio) para montar links de download; vazio = só o caminho.
+const URL_PUBLICA = (process.env.MCP_URL_PUBLICA || '').replace(/\/$/, '')
 
 if (!TOKEN || TOKEN.length < 32) {
   console.error('MCP_TOKEN ausente ou curto demais (mínimo 32 caracteres) — não subo sem ele.')
@@ -46,6 +50,9 @@ const ARQ_ENVIOS = path.join(DADOS, 'envios.jsonl')
 const ARQ_ESTADO = path.join(DADOS, 'estado.json')
 const ARQ_LISTAS = path.join(DADOS, 'listas.json')
 const ARQ_LOTES = path.join(DADOS, 'lotes.json')
+const ARQ_GRUPOS = path.join(DADOS, 'grupos.json')
+const PASTA_ARQUIVOS = path.join(DADOS, 'arquivos')
+fs.mkdirSync(PASTA_ARQUIVOS, { recursive: true })
 const INTERVALO_LOTE = [Number(process.env.LOTE_MIN_SEG || 5), Number(process.env.LOTE_MAX_SEG || 15)]
 
 const log = (nivel, msg, extra = {}) =>
@@ -64,8 +71,13 @@ let estado = { conexao: 'desconhecido', numero: null, desde: null }
 let listas = {}
 /** @type {Record<string, {id:string, lista:string, texto:string, iniciado:string, terminado:string|null, itens:Array<{numero:string, nome:string|null, estado:string, erro?:string, em?:string}>}>} */
 let lotes = {}
+/** @type {{conhecidos: Record<string,{jid:string,nome:string|null,participantes:number|null}>, seguidos: string[]}} */
+let grupos = { conhecidos: {}, seguidos: [] }
+let bytesArquivos = 0
 
 function carregar() {
+  try { grupos = { conhecidos: {}, seguidos: [], ...JSON.parse(fs.readFileSync(ARQ_GRUPOS, 'utf8')) } } catch { /* primeira vez */ }
+  bytesArquivos = tamanhoDaPasta(PASTA_ARQUIVOS)
   try { listas = JSON.parse(fs.readFileSync(ARQ_LISTAS, 'utf8')) } catch { /* primeira vez */ }
   try { lotes = JSON.parse(fs.readFileSync(ARQ_LOTES, 'utf8')) } catch { /* primeira vez */ }
   try {
@@ -91,6 +103,67 @@ function salvarContatos() {
 const salvarEstado = () => fs.writeFileSync(ARQ_ESTADO, JSON.stringify(estado))
 const salvarListas = () => fs.writeFileSync(ARQ_LISTAS, JSON.stringify(listas, null, 1))
 const salvarLotes = () => fs.writeFileSync(ARQ_LOTES, JSON.stringify(lotes))
+const salvarGrupos = () => fs.writeFileSync(ARQ_GRUPOS, JSON.stringify(grupos, null, 1))
+
+function tamanhoDaPasta(pasta) {
+  let total = 0
+  const andar = (p) => {
+    for (const d of fs.readdirSync(p, { withFileTypes: true })) {
+      const caminho = path.join(p, d.name)
+      if (d.isDirectory()) andar(caminho)
+      else total += fs.statSync(caminho).size
+    }
+  }
+  try { andar(pasta) } catch { /* vazia */ }
+  return total
+}
+
+const ehGrupo = (jid) => typeof jid === 'string' && jid.endsWith('@g.us')
+const grupoSeguido = (jid) => grupos.seguidos.includes(jid)
+const nomeGrupo = (jid) => grupos.conhecidos[jid]?.nome || null
+
+/** Acha um grupo pelo jid, pelo número do jid ou por parte do nome (sem acento). */
+function acharGrupo(ref) {
+  const r = String(ref || '').trim()
+  if (!r) return null
+  if (grupos.conhecidos[r]) return grupos.conhecidos[r]
+  const porNumero = Object.values(grupos.conhecidos).find((g) => soDigitos(g.jid) === soDigitos(r) && soDigitos(r))
+  if (porNumero) return porNumero
+  const alvo = semAcento(r)
+  const candidatos = Object.values(grupos.conhecidos).filter((g) => semAcento(g.nome).includes(alvo))
+  return candidatos.length === 1 ? candidatos[0] : candidatos.length > 1 ? { ambiguos: candidatos } : null
+}
+
+/** Manda para a ponte a lista completa de grupos a seguir. */
+async function sincronizarGrupos() {
+  try {
+    await ponte('PUT', `/sessoes/${SESSAO}/grupos`, { jids: grupos.seguidos })
+    log('info', 'grupos seguidos sincronizados com a ponte', { quantos: grupos.seguidos.length })
+  } catch (e) {
+    log('warn', 'não consegui sincronizar grupos com a ponte', { erro: e.message })
+  }
+}
+
+const nomeSeguro = (s) => String(s || 'arquivo').replace(/[^\w.\-]+/g, '_').slice(0, 80)
+
+/** Grava o arquivo que veio em base64; devolve a ficha dele ou null se não coube. */
+function guardarArquivo(e) {
+  if (!e.arquivoBase64) return null
+  const buffer = Buffer.from(e.arquivoBase64, 'base64')
+  if (bytesArquivos + buffer.length > ARQUIVOS_MAX_BYTES) {
+    log('warn', 'arquivo descartado: pasta cheia', { id: e.id, tamanho: buffer.length })
+    return null
+  }
+  const pastaContato = nomeSeguro(soDigitos(e.contato) || e.contato)
+  const dir = path.join(PASTA_ARQUIVOS, pastaContato)
+  fs.mkdirSync(dir, { recursive: true })
+  const nome = `${Number(e.em) || Math.floor(Date.now() / 1000)}-${nomeSeguro(e.id)}-${nomeSeguro(e.arquivoNome)}`
+  fs.writeFileSync(path.join(dir, nome), buffer)
+  bytesArquivos += buffer.length
+  return { caminho: `${pastaContato}/${nome}`, nome: e.arquivoNome || nome, mime: e.arquivoMime || e.mime || 'application/octet-stream', tamanho: buffer.length }
+}
+
+const legivel = (bytes) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`
 
 const soDigitos = (s) => String(s || '').replace(/\D/g, '')
 const semAcento = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
@@ -114,9 +187,18 @@ function guardarMensagem(m) {
 }
 
 const nomeDe = (numeroOuJid) => {
+  if (ehGrupo(numeroOuJid)) return nomeGrupo(numeroOuJid)
   const c = contatos.get(soDigitos(numeroOuJid)) || [...contatos.values()].find((x) => x.jid === numeroOuJid)
   return c?.nome || c?.apelido || null
 }
+
+/** Como mostrar quem mandou uma mensagem guardada. */
+const autorDe = (m) => {
+  if (m.minha) return 'Eu'
+  if (m.grupo) return m.participanteNome || nomeDe(m.participante) || m.participante || 'alguém'
+  return nomeDe(m.contato) || m.nome || m.contato
+}
+const rotuloMensagem = (m) => (m.texto || `[${m.formato}]`) + (m.arquivo ? ` 📎${m.arquivo.nome} (${legivel(m.arquivo.tamanho)}, id ${m.id})` : '')
 
 const quando = (em) => new Date(em * 1000).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
 
@@ -203,7 +285,8 @@ const erro = (t) => ({ content: [{ type: 'text', text: t }], isError: true })
 
 function resolverDestino(para) {
   const bruto = String(para || '').trim()
-  if (bruto.endsWith('@s.whatsapp.net') || bruto.endsWith('@lid')) return { jid: bruto }
+  if (bruto.endsWith('@s.whatsapp.net') || bruto.endsWith('@lid') || ehGrupo(bruto)) return { jid: bruto }
+  if (bruto.includes('@')) return null
   const digitos = soDigitos(bruto)
   if (digitos.length >= 10 && digitos.length <= 15) return { para: digitos }
   return null
@@ -312,6 +395,7 @@ function criarServidor() {
     async ({ para, texto: corpo }) => {
       const destino = resolverDestino(para)
       if (!destino) return erro(`Destinatário inválido: "${para}". Use só dígitos com DDI+DDD (ex.: 5575981775467) ou um jid.`)
+      if (destino.jid && ehGrupo(destino.jid) && !grupoSeguido(destino.jid)) return erro('Só envio para grupos que estão sendo seguidos (whatsapp_grupos).')
       if (!podeEnviar()) return erro(`Limite de ${ENVIOS_POR_HORA} envios por hora atingido. Espere um pouco.`)
       try {
         const registro = await enviarUm(destino, corpo)
@@ -440,7 +524,7 @@ function criarServidor() {
     'whatsapp_conversas_recentes',
     {
       title: 'Conversas recentes',
-      description: 'Lista as conversas mais recentes (uma linha por contato) com a última mensagem de cada uma. Só conversas individuais: a ponte não acompanha grupos.',
+      description: 'Lista as conversas mais recentes (uma linha por contato ou grupo seguido) com a última mensagem de cada uma.',
       inputSchema: { limite: z.number().int().min(1).max(50).default(15).describe('Quantas conversas') },
     },
     async ({ limite }) => {
@@ -452,7 +536,9 @@ function criarServidor() {
       }
       if (!porConversa.size) return texto('Ainda não recebi nenhuma mensagem pela ponte.')
       const linhas = [...porConversa.values()].sort((a, b) => b.em - a.em).slice(0, limite).map(
-        (m) => `• ${nomeDe(m.contato) || m.nome || m.contato} (${m.contato}) — ${quando(m.em)} ${m.minha ? '[eu]' : '[ele/ela]'} ${(m.texto || `[${m.formato}]`).slice(0, 80)}`
+        (m) => m.grupo
+          ? `• [grupo] ${nomeGrupo(m.jid) || m.jid} — ${quando(m.em)} ${autorDe(m)}: ${rotuloMensagem(m).slice(0, 80)}`
+          : `• ${nomeDe(m.contato) || m.nome || m.contato} (${m.contato}) — ${quando(m.em)} ${m.minha ? '[eu]' : '[ele/ela]'} ${rotuloMensagem(m).slice(0, 80)}`
       )
       return texto(linhas.join('\n'))
     }
@@ -462,20 +548,109 @@ function criarServidor() {
     'whatsapp_mensagens',
     {
       title: 'Mensagens de uma conversa',
-      description: 'Mostra as últimas mensagens trocadas com um contato (telefone com DDI+DDD ou jid).',
+      description: 'Mostra as últimas mensagens de uma conversa: contato (telefone com DDI+DDD ou jid) ou grupo seguido (nome ou jid). Arquivos aparecem com 📎 e o id para whatsapp_arquivo.',
       inputSchema: {
-        contato: z.string().describe('Telefone (só dígitos) ou jid'),
+        contato: z.string().describe('Telefone (só dígitos), jid, ou nome/jid de um grupo seguido'),
         limite: z.number().int().min(1).max(100).default(20),
       },
     },
     async ({ contato, limite }) => {
+      const g = ehGrupo(contato) || !soDigitos(contato) ? acharGrupo(contato) : null
+      if (g?.ambiguos) return erro(`Vários grupos combinam: ${g.ambiguos.map((x) => x.nome).join(', ')}. Seja mais específico.`)
       const d = soDigitos(contato)
-      const lista = mensagens.filter((m) => (d && m.contato === d) || m.jid === contato).sort((a, b) => a.em - b.em).slice(-limite)
-      if (!lista.length) return texto(`Nenhuma mensagem guardada com ${contato}.`)
-      const nome = nomeDe(contato) || lista[0].nome || contato
+      const lista = mensagens
+        .filter((m) => (g && m.jid === g.jid) || (!g && ((d && m.contato === d) || m.jid === contato)))
+        .sort((a, b) => a.em - b.em).slice(-limite)
+      if (!lista.length) return texto(`Nenhuma mensagem guardada com ${g?.nome || contato}.`)
+      const nome = g ? `o grupo ${g.nome}` : nomeDe(contato) || lista[0].nome || contato
       return texto(
-        `Conversa com ${nome}:\n` + lista.map((m) => `[${quando(m.em)}] ${m.minha ? 'Eu' : nome}: ${m.texto || `[${m.formato}]`}`).join('\n')
+        `Conversa com ${nome}:\n` + lista.map((m) => `[${quando(m.em)}] ${autorDe(m)}: ${rotuloMensagem(m)}`).join('\n')
       )
+    }
+  )
+
+  server.registerTool(
+    'whatsapp_grupos',
+    {
+      title: 'Grupos: ver, seguir, parar de seguir',
+      description:
+        'Lista os grupos do WhatsApp e quais estão sendo seguidos (só os seguidos têm mensagens e arquivos guardados e podem receber envio). "seguir"/"parar" aceitam nome (parte, sem acento) ou jid. Confirme com o usuário antes de seguir.',
+      inputSchema: {
+        seguir: z.array(z.string()).default([]).describe('Grupos a passar a seguir'),
+        parar: z.array(z.string()).default([]).describe('Grupos a deixar de seguir'),
+      },
+    },
+    async ({ seguir, parar }) => {
+      const avisos = []
+      for (const ref of seguir) {
+        const g = acharGrupo(ref)
+        if (!g) { avisos.push(`"${ref}": não achei esse grupo.`); continue }
+        if (g.ambiguos) { avisos.push(`"${ref}": vários combinam (${g.ambiguos.map((x) => x.nome).join(', ')}).`); continue }
+        if (!grupos.seguidos.includes(g.jid)) grupos.seguidos.push(g.jid)
+      }
+      for (const ref of parar) {
+        const g = acharGrupo(ref)
+        if (!g || g.ambiguos) { avisos.push(`"${ref}": não achei (ou é ambíguo).`); continue }
+        grupos.seguidos = grupos.seguidos.filter((j) => j !== g.jid)
+      }
+      if (seguir.length || parar.length) { salvarGrupos(); await sincronizarGrupos() }
+      const todos = Object.values(grupos.conhecidos).sort((a, b) => Number(grupoSeguido(b.jid)) - Number(grupoSeguido(a.jid)) || semAcento(a.nome).localeCompare(semAcento(b.nome)))
+      if (!todos.length) return texto('Ainda não conheço nenhum grupo. A ponte manda a lista quando conecta; se já está conectada, reinicie o serviço zap-ponte ou espere uma mensagem chegar.' + (avisos.length ? '\n' + avisos.join('\n') : ''))
+      const linhas = todos.map((g) => `${grupoSeguido(g.jid) ? '★' : '·'} ${g.nome || '(sem nome)'}${g.participantes ? ` (${g.participantes})` : ''} — ${g.jid}`)
+      return texto(`${grupos.seguidos.length} seguido(s) de ${todos.length} grupo(s) (★ = seguido):\n${linhas.join('\n')}` + (avisos.length ? '\n\n' + avisos.join('\n') : ''))
+    }
+  )
+
+  server.registerTool(
+    'whatsapp_arquivos',
+    {
+      title: 'Arquivos recebidos',
+      description: 'Lista fotos, áudios, vídeos e documentos guardados, os mais recentes primeiro; opcionalmente só de um contato ou grupo. Use o id com whatsapp_arquivo para pegar o conteúdo.',
+      inputSchema: {
+        contato: z.string().optional().describe('Telefone, jid ou nome de grupo; vazio = todos'),
+        limite: z.number().int().min(1).max(50).default(15),
+      },
+    },
+    async ({ contato, limite }) => {
+      let filtro = () => true
+      if (contato) {
+        const g = ehGrupo(contato) || !soDigitos(contato) ? acharGrupo(contato) : null
+        if (g?.ambiguos) return erro(`Vários grupos combinam: ${g.ambiguos.map((x) => x.nome).join(', ')}.`)
+        const d = soDigitos(contato)
+        filtro = (m) => (g && m.jid === g.jid) || (!g && ((d && m.contato === d) || m.jid === contato))
+      }
+      const lista = mensagens.filter((m) => m.arquivo && filtro(m)).sort((a, b) => b.em - a.em).slice(0, limite)
+      if (!lista.length) return texto('Nenhum arquivo guardado' + (contato ? ` de ${contato}` : '') + '. (Só guardo o que chega depois do pareamento; histórico antigo vem sem arquivo.)')
+      return texto(
+        `Pasta de arquivos: ${legivel(bytesArquivos)} de ${legivel(ARQUIVOS_MAX_BYTES)}.\n` +
+          lista.map((m) => `• ${quando(m.em)} — ${m.grupo ? `[${nomeGrupo(m.jid) || 'grupo'}] ` : ''}${autorDe(m)} — ${m.formato} "${m.arquivo.nome}" (${legivel(m.arquivo.tamanho)}) — id ${m.id}`).join('\n')
+      )
+    }
+  )
+
+  server.registerTool(
+    'whatsapp_arquivo',
+    {
+      title: 'Pegar um arquivo recebido',
+      description: 'Devolve um arquivo guardado pelo id da mensagem: imagem vem na resposta para você ver; áudio vem como áudio; os demais (vídeo, documento) vêm como link de download. Imagens e áudios acima de 5 MB também vêm como link.',
+      inputSchema: { id: z.string().describe('Id da mensagem (ver whatsapp_arquivos ou whatsapp_mensagens)') },
+    },
+    async ({ id }) => {
+      const m = mensagens.find((x) => x.id === id && x.arquivo)
+      if (!m) return erro(`Não há arquivo guardado com id ${id}.`)
+      const caminho = path.join(PASTA_ARQUIVOS, m.arquivo.caminho)
+      if (!fs.existsSync(caminho)) return erro('O arquivo foi apagado do disco.')
+      const link = `${URL_PUBLICA}/t/${TOKEN}/arquivos/${encodeURIComponent(m.id)}`
+      const ficha = `${m.formato} "${m.arquivo.nome}" (${legivel(m.arquivo.tamanho)}) de ${autorDe(m)}${m.grupo ? ` no grupo ${nomeGrupo(m.jid)}` : ''} em ${quando(m.em)}${m.texto ? `\nLegenda: ${m.texto}` : ''}`
+      const pequeno = m.arquivo.tamanho <= 5 * 1024 * 1024
+      const mime = (m.arquivo.mime || '').split(';')[0]
+      if (pequeno && mime.startsWith('image/') && mime !== 'image/webp') {
+        return { content: [{ type: 'text', text: ficha }, { type: 'image', data: fs.readFileSync(caminho).toString('base64'), mimeType: mime }] }
+      }
+      if (pequeno && mime.startsWith('audio/')) {
+        return { content: [{ type: 'text', text: ficha }, { type: 'audio', data: fs.readFileSync(caminho).toString('base64'), mimeType: mime }] }
+      }
+      return texto(`${ficha}\nDownload (link com seu token, não compartilhe): ${link}`)
     }
   )
 
@@ -508,7 +683,7 @@ function criarServidor() {
 const app = express()
 app.disable('x-powered-by')
 
-app.get('/saude', (req, res) => res.json({ ok: true, conexao: estado.conexao, contatos: contatos.size }))
+app.get('/saude', (req, res) => res.json({ ok: true, conexao: estado.conexao, contatos: contatos.size, gruposSeguidos: grupos.seguidos.length, arquivosMB: Math.round(bytesArquivos / 1024 / 1024) }))
 
 // Eventos que a ponte empurra (mensagens podem vir com arquivo em base64).
 app.post('/webhooks/whatsapp-ponte', express.json({ limit: '30mb' }), (req, res) => {
@@ -517,15 +692,28 @@ app.post('/webhooks/whatsapp-ponte', express.json({ limit: '30mb' }), (req, res)
   try {
     switch (e.tipo) {
       case 'mensagem': {
+        const grupo = Boolean(e.grupo) || ehGrupo(e.jid)
+        if (grupo && !grupoSeguido(e.jid)) break
+        if (grupo && e.grupoNome && !grupos.conhecidos[e.jid]) { grupos.conhecidos[e.jid] = { jid: e.jid, nome: e.grupoNome, participantes: null }; salvarGrupos() }
         guardarMensagem({
           id: e.id, jid: e.jid, contato: soDigitos(e.contato) || e.contato, nome: e.nome || null,
           minha: Boolean(e.minha), formato: e.formato || 'texto', texto: e.texto || null,
           em: Number(e.em) || Math.floor(Date.now() / 1000),
+          grupo, participante: grupo ? soDigitos(e.participante) || null : null, participanteNome: grupo ? e.nome || null : null,
+          arquivo: guardarArquivo(e),
         })
+        if (grupo) break
         if (!e.minha && e.temTelefone !== false) lembrarContato({ numero: e.contato, jid: e.jid, apelido: e.nome, em: Number(e.em) })
         else if (e.temTelefone !== false) lembrarContato({ numero: e.contato, jid: e.jid, em: Number(e.em) })
         break
       }
+      case 'grupos':
+        for (const g of e.grupos || []) {
+          if (!ehGrupo(g.jid)) continue
+          grupos.conhecidos[g.jid] = { jid: g.jid, nome: g.nome || grupos.conhecidos[g.jid]?.nome || null, participantes: g.participantes ?? grupos.conhecidos[g.jid]?.participantes ?? null }
+        }
+        salvarGrupos()
+        break
       case 'contatos':
         for (const c of e.contatos || []) lembrarContato({ numero: c.numero, jid: c.jid, nome: c.nome })
         break
@@ -533,6 +721,7 @@ app.post('/webhooks/whatsapp-ponte', express.json({ limit: '30mb' }), (req, res)
         estado = { ...estado, conexao: e.estado, numero: e.numero || estado.numero, desde: new Date().toISOString() }
         salvarEstado()
         log('info', 'conexão', { estado: e.estado })
+        if (e.estado === 'conectado' && grupos.seguidos.length) sincronizarGrupos()
         break
       default:
         break // status de entrega etc.: não precisamos
@@ -541,6 +730,18 @@ app.post('/webhooks/whatsapp-ponte', express.json({ limit: '30mb' }), (req, res)
     log('warn', 'evento mal formado', { erro: err.message })
   }
   res.json({ ok: true })
+})
+
+/** Download de um arquivo guardado, protegido pelo token na URL. */
+app.get('/t/:token/arquivos/:id', (req, res) => {
+  if (req.params.token !== TOKEN) return res.status(401).end()
+  const m = mensagens.find((x) => x.id === req.params.id && x.arquivo)
+  if (!m) return res.status(404).end()
+  const caminho = path.join(PASTA_ARQUIVOS, m.arquivo.caminho)
+  if (!fs.existsSync(caminho)) return res.status(410).end()
+  res.setHeader('Content-Type', m.arquivo.mime || 'application/octet-stream')
+  res.setHeader('Content-Disposition', `inline; filename="${nomeSeguro(m.arquivo.nome)}"`)
+  res.sendFile(caminho)
 })
 
 function autenticar(req, res, next) {
@@ -574,4 +775,5 @@ for (const rota of ['/mcp', '/t/:token/mcp']) {
 }
 
 carregar()
+if (grupos.seguidos.length) sincronizarGrupos()
 app.listen(PORTA, '127.0.0.1', () => log('info', `zap-claude MCP ouvindo em 127.0.0.1:${PORTA}`, { sessao: SESSAO, ponte: PONTE_URL }))

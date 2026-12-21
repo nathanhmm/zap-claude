@@ -172,7 +172,47 @@ const soNumero = (jid) => (jid || '').split('@')[0].split(':')[0]
  * telefone). Grupos (@g.us) e "status" ficam de fora: a caixa de entrada é
  * conversa com contato.
  */
-const conversaValida = (jid) => typeof jid === 'string' && (jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid'))
+const conversaIndividual = (jid) => typeof jid === 'string' && (jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid'))
+const ehGrupo = (jid) => typeof jid === 'string' && jid.endsWith('@g.us')
+// Grupos entram, mas só os que o sistema pediu para seguir (ver /sessoes/:id/grupos).
+const conversaValida = (jid) => conversaIndividual(jid) || ehGrupo(jid)
+
+/* ------------------------------------------------------------------ */
+/* Grupos                                                              */
+/* ------------------------------------------------------------------ */
+
+const arquivoGrupos = (id) => path.join(PASTA, `${id}-grupos.json`)
+
+/** Grupos que o sistema pediu para acompanhar, por sessão. Persistido ao lado das credenciais. */
+function gruposSeguidos(id) {
+  try { return new Set(JSON.parse(fs.readFileSync(arquivoGrupos(id), 'utf8'))) } catch { return new Set() }
+}
+function salvarGruposSeguidos(id, conjunto) {
+  fs.mkdirSync(PASTA, { recursive: true })
+  fs.writeFileSync(arquivoGrupos(id), JSON.stringify([...conjunto]))
+}
+
+const resumoGrupo = (g) => ({ jid: g.id, nome: g.subject || null, participantes: Array.isArray(g.participants) ? g.participants.length : null })
+
+/** Guarda nome/participantes dos grupos na sessão e avisa o sistema. */
+async function lembrarGrupos(id, sessao, lista) {
+  for (const g of lista || []) {
+    if (!g?.id || !ehGrupo(g.id)) continue
+    const atual = sessao.grupos.get(g.id) || { jid: g.id, nome: null, participantes: null }
+    const novo = resumoGrupo(g)
+    sessao.grupos.set(g.id, { jid: g.id, nome: novo.nome ?? atual.nome, participantes: novo.participantes ?? atual.participantes })
+  }
+  if (sessao.grupos.size) await avisar({ sessao: id, tipo: 'grupos', grupos: [...sessao.grupos.values()] })
+}
+
+/** Telefone de quem falou num grupo (quando dá para saber). */
+function participanteDe(m) {
+  const alt = m.key?.participantPn || m.key?.participantAlt
+  if (typeof alt === 'string' && alt.endsWith('@s.whatsapp.net')) return soNumero(alt)
+  const p = m.key?.participant || m.participant
+  if (typeof p === 'string' && p.endsWith('@s.whatsapp.net')) return soNumero(p)
+  return null
+}
 
 /**
  * Telefone de verdade por trás da conversa. No formato @lid ele vem num campo
@@ -225,10 +265,14 @@ async function repassar(sock, id, m, { historico = false } = {}) {
   const jid = m.key?.remoteJid
   if (!conversaValida(jid)) return false
 
+  const grupo = ehGrupo(jid)
+  const sessao = sessoes.get(id)
+  if (grupo && !sessao?.seguidos?.has(jid)) return false
+
   const info = conteudo(m)
   if (info.formato === 'ignorar') return false
 
-  const telefone = await telefoneDe(sock, m)
+  const telefone = grupo ? null : await telefoneDe(sock, m)
   const corpo = {
     sessao: id,
     tipo: 'mensagem',
@@ -237,6 +281,10 @@ async function repassar(sock, id, m, { historico = false } = {}) {
     contato: telefone || soNumero(jid),
     temTelefone: Boolean(telefone),
     nome: m.pushName || null,
+    grupo,
+    grupoNome: grupo ? sessao?.grupos?.get(jid)?.nome || null : null,
+    participante: grupo ? participanteDe(m) : null,
+    participanteJid: grupo ? m.key?.participant || null : null,
     minha: Boolean(m.key.fromMe),
     historico,
     formato: info.formato,
@@ -303,7 +351,7 @@ async function abrirSessao(id, rotulo) {
     generateHighQualityLinkPreview: false,
   })
 
-  const sessao = { sock, estado: 'conectando', qr: null, numero: null }
+  const sessao = { sock, estado: 'conectando', qr: null, numero: null, grupos: new Map(), seguidos: gruposSeguidos(id) }
   sessoes.set(id, sessao)
 
   sock.ev.on('creds.update', saveCreds)
@@ -323,6 +371,13 @@ async function abrirSessao(id, rotulo) {
       sessao.numero = soNumero(sock.user?.id)
       log.info({ id, numero: sessao.numero }, 'sessão conectada')
       await avisar({ sessao: id, tipo: 'conexao', estado: 'conectado', numero: sessao.numero })
+      try {
+        const todos = await sock.groupFetchAllParticipating()
+        await lembrarGrupos(id, sessao, Object.values(todos || {}))
+        log.info({ id, grupos: sessao.grupos.size, seguidos: sessao.seguidos.size }, 'grupos carregados')
+      } catch (e) {
+        log.warn({ id, erro: e.message }, 'não consegui listar os grupos')
+      }
     }
 
     if (connection === 'close') {
@@ -384,10 +439,13 @@ async function abrirSessao(id, rotulo) {
     }
   })
 
+  sock.ev.on('groups.upsert', (grupos) => lembrarGrupos(id, sessao, grupos).catch((e) => log.warn({ erro: e.message }, 'grupos.upsert')))
+  sock.ev.on('groups.update', (grupos) => lembrarGrupos(id, sessao, grupos).catch((e) => log.warn({ erro: e.message }, 'grupos.update')))
+
   // Agenda do vendedor: serve só para dar nome às conversas.
   sock.ev.on('contacts.upsert', async (contatos) => {
     const lista = contatos
-      .filter((c) => conversaValida(c.id) && (c.name || c.notify))
+      .filter((c) => conversaIndividual(c.id) && (c.name || c.notify))
       .map((c) => ({ numero: soNumero(c.id), jid: c.id, nome: c.name || c.notify }))
 
     if (lista.length) await avisar({ sessao: id, tipo: 'contatos', contatos: lista })
@@ -609,6 +667,25 @@ app.post('/sessoes/:id/ler', async (req, res) => {
     log.warn({ erro: e.message }, 'falha ao marcar como lida')
     res.status(500).json({ ok: false, erro: e.message })
   }
+})
+
+/** Grupos conhecidos da sessão e quais estão sendo seguidos. */
+app.get('/sessoes/:id/grupos', (req, res) => {
+  const s = sessoes.get(req.params.id)
+  if (!s) return res.status(404).json({ ok: false, erro: 'sessão não existe' })
+  res.json({ ok: true, grupos: [...s.grupos.values()].map((g) => ({ ...g, seguido: s.seguidos.has(g.jid) })) })
+})
+
+/** Define a lista completa de grupos a seguir: { jids: ["...@g.us"] }. */
+app.put('/sessoes/:id/grupos', (req, res) => {
+  const s = sessoes.get(req.params.id)
+  if (!s) return res.status(404).json({ ok: false, erro: 'sessão não existe' })
+  const jids = Array.isArray(req.body?.jids) ? req.body.jids.filter(ehGrupo) : null
+  if (!jids) return res.status(422).json({ ok: false, erro: 'faltou a lista jids' })
+  s.seguidos = new Set(jids)
+  salvarGruposSeguidos(req.params.id, s.seguidos)
+  log.info({ id: req.params.id, seguidos: jids.length }, 'grupos seguidos atualizados')
+  res.json({ ok: true, seguidos: [...s.seguidos] })
 })
 
 app.delete('/sessoes/:id', async (req, res) => {

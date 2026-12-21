@@ -72,6 +72,11 @@ reinício. Se o celular ficar ~14 dias sem internet, precisa parear de novo.
 - `whatsapp_enviar_lista` — a mesma mensagem para toda a lista, um por um, com intervalo
   aleatório (`LOTE_MIN_SEG`/`LOTE_MAX_SEG`, padrão 5 a 15 s); `{nome}` vira o primeiro nome
 - `whatsapp_lote_status` — quem já recebeu, quem falhou, quem ficou pelo limite da hora
+- `whatsapp_grupos` — lista os grupos e marca quais seguir; só grupos seguidos têm mensagens
+  e arquivos guardados e aceitam envio
+- `whatsapp_arquivos` / `whatsapp_arquivo` — fotos, áudios, vídeos e documentos recebidos depois
+  do pareamento ficam em `dados/arquivos/<contato>/` (até `ARQUIVOS_MAX_MB`, padrão 2 GB);
+  imagem e áudio voltam na própria resposta, o resto como link `/t/<token>/arquivos/<id>`
 
 ## Travas de segurança
 
@@ -85,8 +90,11 @@ reinício. Se o celular ficar ~14 dias sem internet, precisa parear de novo.
 
 ## Limites conhecidos (herdados da ponte)
 
-- **Grupos não entram**: só conversas individuais são lidas. Enviar para grupo também não.
-- Mídia recebida aparece como "📷 Foto", "🎤 Áudio"; o MCP só guarda texto.
+- **Grupos só os seguidos**: a ponte ignora todo grupo até você marcá-lo em `whatsapp_grupos`.
+  Em grupo, quem falou aparece pelo nome do WhatsApp; o telefone nem sempre vem (formato @lid).
+- Mídia: o arquivo fica guardado, mas o conteúdo não é interpretado. Áudio não é transcrito nem
+  imagem descrita automaticamente; você pede o arquivo e o Claude vê a imagem ou ouve o áudio
+  só quando o cliente suporta isso. Vídeo e documento vêm como link.
 - Histórico antigo não vem: começa do dia do pareamento.
 - Biblioteca não oficial (Baileys): fora dos termos da Meta. Risco baixo em uso
   normal, alto em disparo em massa. Prefira um número secundário.
