@@ -677,6 +677,36 @@ app.get('/sessoes/:id/grupos', (req, res) => {
 })
 
 /** Define a lista completa de grupos a seguir: { jids: ["...@g.us"] }. */
+/** Quem está num grupo: telefone (quando o WhatsApp deixa ver), jid e se é admin. */
+app.get('/sessoes/:id/grupos/:jid/participantes', async (req, res) => {
+  const s = sessaoPronta(req, res)
+  if (!s) return
+  const jid = String(req.params.jid || '')
+  if (!ehGrupo(jid)) return res.status(422).json({ ok: false, erro: 'não é um grupo' })
+  try {
+    const meta = await s.sock.groupMetadata(jid)
+    const participantes = []
+    for (const p of meta.participants || []) {
+      const id = p.id || ''
+      let telefone = null
+      if (id.endsWith('@s.whatsapp.net')) telefone = soNumero(id)
+      else if (typeof p.phoneNumber === 'string' && p.phoneNumber.includes('@')) telefone = soNumero(p.phoneNumber)
+      else {
+        try {
+          const pn = await s.sock.signalRepository?.lidMapping?.getPNForLID?.(id)
+          if (typeof pn === 'string' && pn.includes('@')) telefone = soNumero(pn)
+        } catch { /* sem mapa para esse LID */ }
+      }
+      participantes.push({ jid: id, telefone: telefone || null, admin: p.admin || null })
+    }
+    await lembrarGrupos(req.params.id, s, [meta])
+    res.json({ ok: true, jid, nome: meta.subject || null, participantes })
+  } catch (e) {
+    log.warn({ erro: e.message, jid }, 'falha ao buscar participantes do grupo')
+    res.status(502).json({ ok: false, erro: `não consegui ler o grupo: ${e.message}` })
+  }
+})
+
 app.put('/sessoes/:id/grupos', (req, res) => {
   const s = sessoes.get(req.params.id)
   if (!s) return res.status(404).json({ ok: false, erro: 'sessão não existe' })

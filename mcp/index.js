@@ -625,6 +625,46 @@ function criarServidor() {
   )
 
   server.registerTool(
+    'whatsapp_grupo_participantes',
+    {
+      title: 'Participantes de um grupo',
+      description:
+        'Lista quem está num grupo (telefone quando o WhatsApp deixa ver, nome conhecido, admin). Funciona para qualquer grupo em que o número pareado está, seguido ou não. Opcionalmente guarda os telefones numa lista de envio ("lista").',
+      inputSchema: {
+        grupo: z.string().min(2).describe('Nome (parte, sem acento) ou jid do grupo'),
+        lista: z.string().optional().describe('Nome de uma lista para guardar os telefones (cria se não existir)'),
+      },
+    },
+    async ({ grupo, lista }) => {
+      const g = acharGrupo(grupo)
+      if (!g) return erro(`Não achei o grupo "${grupo}". Veja os nomes em whatsapp_grupos.`)
+      if (g.ambiguos) return erro(`Vários grupos combinam: ${g.ambiguos.map((x) => `${x.nome} (${x.jid})`).join(', ')}. Use o jid.`)
+      let r
+      try { r = await ponte('GET', `/sessoes/${SESSAO}/grupos/${encodeURIComponent(g.jid)}/participantes`) } catch (e) { return erro(e.message) }
+      const todos = r.participantes || []
+      const comTelefone = todos.filter((p) => p.telefone)
+      const semTelefone = todos.length - comTelefone.length
+      const itens = comTelefone
+        .map((p) => ({ numero: p.telefone, nome: nomeDe(p.telefone), admin: Boolean(p.admin) }))
+        .sort((a, b) => Number(b.admin) - Number(a.admin) || semAcento(a.nome || '~').localeCompare(semAcento(b.nome || '~')) || a.numero.localeCompare(b.numero))
+      let rodape = ''
+      if (lista) {
+        const chave = Object.keys(listas).find((n) => semAcento(n) === semAcento(lista)) || lista.trim()
+        listas[chave] ||= []
+        let novos = 0
+        for (const i of itens) if (!listas[chave].some((m) => m.numero === i.numero)) { listas[chave].push({ numero: i.numero, nome: i.nome }); novos++ }
+        salvarListas()
+        rodape = `\n\nLista "${chave}": ${novos} número(s) novo(s), ${listas[chave].length} no total.`
+      }
+      const nome = r.nome || g.nome || g.jid
+      return texto(
+        `${nome} — ${todos.length} participante(s), ${comTelefone.length} com telefone visível${semTelefone ? `, ${semTelefone} só com id interno (o WhatsApp esconde o número)` : ''}:\n` +
+          itens.map((i) => `${i.admin ? '👑' : '•'} ${i.numero}${i.nome ? ` — ${i.nome}` : ''}`).join('\n') + rodape
+      )
+    }
+  )
+
+  server.registerTool(
     'whatsapp_arquivos',
     {
       title: 'Arquivos recebidos',

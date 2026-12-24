@@ -74,6 +74,7 @@ reinício. Se o celular ficar ~14 dias sem internet, precisa parear de novo.
 - `whatsapp_lote_status` — quem já recebeu, quem falhou, quem ficou pelo limite da hora
 - `whatsapp_grupos` — lista os grupos e marca quais seguir; só grupos seguidos têm mensagens
   e arquivos guardados e aceitam envio
+- `whatsapp_grupo_participantes` — telefones de quem está num grupo (seguido ou não), com opção de guardar numa lista
 - `whatsapp_arquivos` / `whatsapp_arquivo` — fotos, áudios, vídeos e documentos recebidos depois
   do pareamento ficam em `dados/arquivos/<contato>/` (até `ARQUIVOS_MAX_MB`, padrão 2 GB);
   imagem e áudio voltam na própria resposta, o resto como link `/t/<token>/arquivos/<id>`
