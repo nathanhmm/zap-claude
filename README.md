@@ -71,7 +71,12 @@ reinício. Se o celular ficar ~14 dias sem internet, precisa parear de novo.
 - `whatsapp_lista_ver` / `whatsapp_lista_editar` — listas de contatos (ex.: "Parceiros MAP")
 - `whatsapp_enviar_lista` — a mesma mensagem para toda a lista, um por um, com intervalo
   aleatório (`LOTE_MIN_SEG`/`LOTE_MAX_SEG`, padrão 5 a 15 s); `{nome}` vira o primeiro nome
-- `whatsapp_lote_status` — quem já recebeu, quem falhou, quem ficou pelo limite da hora
+- `whatsapp_lote_status` — quem já recebeu e quem falhou; passou do limite da hora, o lote pausa
+  sozinho e retoma quando a hora vira
+- `whatsapp_enviar_arquivo` — imagem, vídeo ou documento com legenda, para pessoa ou grupo seguido;
+  o arquivo sobe antes por `POST /t/<token>/enviar/arquivos?nome=x.jpg` (corpo cru, até 20 MB) ou vai
+  em base64 na própria chamada. Listas também aceitam grupos seguidos, e `whatsapp_enviar_lista`
+  aceita um arquivo junto com o texto
 - `whatsapp_grupos` — lista os grupos e marca quais seguir; só grupos seguidos têm mensagens
   e arquivos guardados e aceitam envio
 - `whatsapp_grupo_participantes` — telefones de quem está num grupo (seguido ou não), com opção de guardar numa lista

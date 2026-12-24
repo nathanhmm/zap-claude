@@ -137,7 +137,7 @@ ROTAS=$(cat <<ROTAS
         proxy_pass http://127.0.0.1:${PORTA_MCP};
     }
 
-    location ~ ^/(mcp|t/[^/]+/(mcp|arquivos/[^/]+))\$ {
+    location ~ ^/(mcp|t/[^/]+/(mcp|arquivos/[^/]+|enviar/arquivos))\$ {
         proxy_pass http://127.0.0.1:${PORTA_MCP};
         proxy_http_version 1.1;
         proxy_set_header Connection "";
@@ -146,7 +146,7 @@ ROTAS=$(cat <<ROTAS
         proxy_buffering off;
         proxy_cache off;
         proxy_read_timeout 300s;
-        client_max_body_size 2m;
+        client_max_body_size 21m;
     }
 
     location / { return 404; }

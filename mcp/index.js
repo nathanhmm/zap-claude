@@ -52,6 +52,9 @@ const ARQ_LISTAS = path.join(DADOS, 'listas.json')
 const ARQ_LOTES = path.join(DADOS, 'lotes.json')
 const ARQ_GRUPOS = path.join(DADOS, 'grupos.json')
 const PASTA_ARQUIVOS = path.join(DADOS, 'arquivos')
+const PASTA_ENVIAVEIS = path.join(DADOS, 'para-enviar')
+const ARQ_ENVIAVEIS = path.join(DADOS, 'enviaveis.json')
+const ENVIAVEL_MAX_BYTES = 20 * 1024 * 1024
 fs.mkdirSync(PASTA_ARQUIVOS, { recursive: true })
 const INTERVALO_LOTE = [Number(process.env.LOTE_MIN_SEG || 5), Number(process.env.LOTE_MAX_SEG || 15)]
 
@@ -76,12 +79,15 @@ let lotes = {}
 /** @type {{conhecidos: Record<string,{jid:string,nome:string|null,participantes:number|null}>, seguidos: string[]}} */
 let grupos = { conhecidos: {}, seguidos: [] }
 let bytesArquivos = 0
+/** arquivos subidos para enviar: id -> {nome, mime, tamanho, caminho, em} */
+let enviaveis = {}
 
 function carregar() {
   try { grupos = { conhecidos: {}, seguidos: [], ...JSON.parse(fs.readFileSync(ARQ_GRUPOS, 'utf8')) } } catch { /* primeira vez */ }
   bytesArquivos = tamanhoDaPasta(PASTA_ARQUIVOS)
   try { listas = JSON.parse(fs.readFileSync(ARQ_LISTAS, 'utf8')) } catch { /* primeira vez */ }
   try { lotes = JSON.parse(fs.readFileSync(ARQ_LOTES, 'utf8')) } catch { /* primeira vez */ }
+  try { enviaveis = JSON.parse(fs.readFileSync(ARQ_ENVIAVEIS, 'utf8')) } catch { /* primeira vez */ }
   try {
     for (const c of JSON.parse(fs.readFileSync(ARQ_CONTATOS, 'utf8'))) contatos.set(c.numero, c)
   } catch { /* primeira vez */ }
@@ -119,6 +125,7 @@ function salvarContatos() {
 }
 const salvarEstado = () => fs.writeFileSync(ARQ_ESTADO, JSON.stringify(estado))
 const salvarListas = () => fs.writeFileSync(ARQ_LISTAS, JSON.stringify(listas, null, 1))
+const salvarEnviaveis = () => fs.writeFileSync(ARQ_ENVIAVEIS, JSON.stringify(enviaveis, null, 1))
 const salvarLotes = () => fs.writeFileSync(ARQ_LOTES, JSON.stringify(lotes))
 const salvarGrupos = () => fs.writeFileSync(ARQ_GRUPOS, JSON.stringify(grupos, null, 1))
 
@@ -178,6 +185,52 @@ function guardarArquivo(e) {
   fs.writeFileSync(path.join(dir, nome), buffer)
   bytesArquivos += buffer.length
   return { caminho: `${pastaContato}/${nome}`, nome: e.arquivoNome || nome, mime: e.arquivoMime || e.mime || 'application/octet-stream', tamanho: buffer.length }
+}
+
+/** Guarda um arquivo que o usuário quer mandar (upload ou base64) e devolve o registro com id. */
+function guardarEnviavel(buffer, nome, mime) {
+  if (!buffer?.length) throw new Error('arquivo vazio')
+  if (buffer.length > ENVIAVEL_MAX_BYTES) throw new Error(`arquivo acima de ${legivel(ENVIAVEL_MAX_BYTES)}`)
+  fs.mkdirSync(PASTA_ENVIAVEIS, { recursive: true })
+  const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+  const arquivo = `${id}-${nomeSeguro(nome)}`
+  fs.writeFileSync(path.join(PASTA_ENVIAVEIS, arquivo), buffer)
+  enviaveis[id] = { id, nome: nome || arquivo, mime: mime || 'application/octet-stream', tamanho: buffer.length, caminho: arquivo, em: Math.floor(Date.now() / 1000) }
+  salvarEnviaveis()
+  return enviaveis[id]
+}
+
+/** Acha algo para enviar: id de upload ou id de mensagem recebida com arquivo. */
+function acharEnviavel(id) {
+  const e = enviaveis[id]
+  if (e) return { ...e, absoluto: path.join(PASTA_ENVIAVEIS, e.caminho) }
+  const m = mensagens.find((x) => x.id === id && x.arquivo)
+  if (m) return { id, nome: m.arquivo.nome, mime: m.arquivo.mime, tamanho: m.arquivo.tamanho, absoluto: path.join(PASTA_ARQUIVOS, m.arquivo.caminho) }
+  return null
+}
+
+const tipoDeMime = (mime) => (mime || '').startsWith('image/') && mime !== 'image/webp' ? 'imagem' : (mime || '').startsWith('video/') ? 'video' : (mime || '').startsWith('audio/') ? 'audio' : 'documento'
+
+/** Manda um arquivo (com legenda opcional) pela ponte. */
+async function enviarArquivo(destino, env, legenda, lote = null) {
+  if (!fs.existsSync(env.absoluto)) throw new Error('o arquivo não está mais no disco')
+  const fd = new FormData()
+  fd.append('arquivo', new Blob([fs.readFileSync(env.absoluto)], { type: env.mime }), env.nome)
+  fd.append('tipo', tipoDeMime(env.mime))
+  fd.append('mime', env.mime)
+  fd.append('nome', env.nome)
+  if (legenda) fd.append('legenda', legenda)
+  if (destino.jid) fd.append('jid', destino.jid)
+  if (destino.para) fd.append('para', destino.para)
+  const r = await fetch(`${PONTE_URL}/sessoes/${SESSAO}/enviar-midia`, { method: 'POST', headers: { 'X-Ponte-Segredo': PONTE_SEGREDO }, body: fd })
+  const json = await r.json().catch(() => ({}))
+  if (!r.ok || json.ok === false) throw new Error(json.erro || `ponte respondeu ${r.status}`)
+  envios.push(Date.now())
+  const para = destino.para || destino.jid
+  const registro = { em: Math.floor(Date.now() / 1000), para, nome: nomeDe(para), texto: legenda || null, arquivo: env.nome, id: json.id || null, lote }
+  fs.appendFileSync(ARQ_ENVIOS, JSON.stringify(registro) + '\n')
+  log('info', 'arquivo enviado', { para, arquivo: env.nome, id: registro.id, lote })
+  return registro
 }
 
 const legivel = (bytes) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`
@@ -267,17 +320,22 @@ const espera = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /** Dispara um lote em segundo plano, um por um, com intervalo aleatório. */
 async function rodarLote(lote) {
+  const env = lote.arquivo ? acharEnviavel(lote.arquivo) : null
   for (const item of lote.itens) {
     if (item.estado !== 'aguardando') continue
-    if (!podeEnviar()) {
-      item.estado = 'limite'
-      item.erro = `limite de ${ENVIOS_POR_HORA}/hora atingido`
+    // Passou do limite da hora: espera o envio mais antigo completar uma hora e segue.
+    while (!podeEnviar()) {
+      const ate = envios[0] + 3600_000 + 2000
+      lote.pausadoAte = new Date(ate).toISOString()
       salvarLotes()
-      continue
+      await espera(Math.max(1000, ate - Date.now()))
     }
+    lote.pausadoAte = null
     try {
-      const texto = lote.texto.replaceAll('{nome}', primeiroNome(item.nome || nomeDe(item.numero)))
-      await enviarUm({ para: item.numero }, texto, lote.id)
+      const destino = item.grupo ? { jid: item.numero } : { para: item.numero }
+      const texto = (lote.texto || '').replaceAll('{nome}', item.grupo ? (item.nome || '') : primeiroNome(item.nome || nomeDe(item.numero)))
+      if (env) await enviarArquivo(destino, env, texto, lote.id)
+      else await enviarUm(destino, texto, lote.id)
       item.estado = 'enviado'
       item.em = new Date().toISOString()
     } catch (e) {
@@ -295,8 +353,10 @@ async function rodarLote(lote) {
 
 function resumoLote(l) {
   const n = (e) => l.itens.filter((i) => i.estado === e).length
-  const linhas = l.itens.map((i) => `  ${i.estado === 'enviado' ? '✓' : i.estado === 'aguardando' ? '…' : '✗'} ${i.nome || i.numero} (${i.numero})${i.erro ? ` — ${i.erro}` : ''}`)
-  return `Lote ${l.id} — lista "${l.lista}" — ${l.terminado ? 'terminado' : 'em andamento'}\nEnviados ${n('enviado')}, aguardando ${n('aguardando')}, falhou ${n('falhou')}, limite ${n('limite')}\n${linhas.join('\n')}`
+  const linhas = l.itens.map((i) => `  ${i.estado === 'enviado' ? '✓' : i.estado === 'aguardando' ? '…' : '✗'} ${i.grupo ? '[grupo] ' : ''}${i.nome || i.numero} (${i.numero})${i.erro ? ` — ${i.erro}` : ''}`)
+  const pausa = !l.terminado && l.pausadoAte ? ` — pausado pelo limite da hora até ${quando(Math.floor(new Date(l.pausadoAte).getTime() / 1000))}` : ''
+  const anexo = l.arquivo ? `\n📎 ${enviaveis[l.arquivo]?.nome || l.arquivo}` : ''
+  return `Lote ${l.id} — lista "${l.lista}" — ${l.terminado ? 'terminado' : 'em andamento'}${pausa}${anexo}\nEnviados ${n('enviado')}, aguardando ${n('aguardando')}, falhou ${n('falhou')}, limite ${n('limite')}\n${linhas.join('\n')}`
 }
 
 /* ------------------------------------------------------------------ */
@@ -430,6 +490,46 @@ function criarServidor() {
   )
 
   server.registerTool(
+    'whatsapp_enviar_arquivo',
+    {
+      title: 'Enviar imagem, vídeo ou documento',
+      description:
+        'Envia um arquivo (com legenda opcional) para uma pessoa ou grupo seguido. O arquivo vem por "arquivo" (id devolvido pelo upload em POST /t/<token>/enviar/arquivos, ou id de mensagem recebida com arquivo) ou por "base64" + "nome" + "mime". Só envie o que o usuário pediu explicitamente. Conta no limite de envios por hora.',
+      inputSchema: {
+        para: z.string().describe('Telefone com DDI+DDD (só dígitos), jid, ou nome de grupo seguido'),
+        legenda: z.string().max(4000).default('').describe('Texto que acompanha o arquivo'),
+        arquivo: z.string().optional().describe('Id de arquivo já guardado'),
+        base64: z.string().optional().describe('Conteúdo do arquivo em base64 (até alguns MB)'),
+        nome: z.string().optional().describe('Nome do arquivo, ex.: convite.jpg'),
+        mime: z.string().optional().describe('Tipo, ex.: image/jpeg'),
+      },
+    },
+    async ({ para, legenda, arquivo, base64, nome, mime }) => {
+      let destino = resolverDestino(para)
+      if (!destino) {
+        const g = acharGrupo(para)
+        if (g?.ambiguos) return erro(`Vários grupos combinam: ${g.ambiguos.map((x) => x.nome).join(', ')}.`)
+        if (g) destino = { jid: g.jid }
+      }
+      if (!destino) return erro(`Destinatário inválido: "${para}".`)
+      if (destino.jid && ehGrupo(destino.jid) && !grupoSeguido(destino.jid)) return erro('Só envio para grupos que estão sendo seguidos (whatsapp_grupos).')
+      let env = null
+      try {
+        if (arquivo) env = acharEnviavel(arquivo)
+        else if (base64) env = acharEnviavel(guardarEnviavel(Buffer.from(base64, 'base64'), nome || 'arquivo', mime).id)
+      } catch (e) { return erro(e.message) }
+      if (!env) return erro(arquivo ? `Não achei o arquivo "${arquivo}".` : 'Informe "arquivo" (id) ou "base64" com "nome" e "mime".')
+      if (!podeEnviar()) return erro(`Limite de ${ENVIOS_POR_HORA} envios por hora atingido. Espere um pouco.`)
+      try {
+        const r = await enviarArquivo(destino, env, legenda)
+        return texto(`Enviado "${env.nome}" (${tipoDeMime(env.mime)}, ${legivel(env.tamanho)}) para ${r.nome ? `${r.nome} (${r.para})` : r.para}.`)
+      } catch (e) {
+        return erro(`Falha ao enviar: ${e.message}`)
+      }
+    }
+  )
+
+  server.registerTool(
     'whatsapp_lista_ver',
     {
       title: 'Ver listas de contatos',
@@ -443,7 +543,7 @@ function criarServidor() {
       if (!mostrar.length) return erro(`Lista "${lista}" não existe. Existem: ${nomes.join(', ')}.`)
       return texto(
         mostrar
-          .map((n) => `${n} (${listas[n].length}):\n` + (listas[n].map((m) => `  • ${m.nome || nomeDe(m.numero) || '(sem nome)'} — ${m.numero}`).join('\n') || '  (vazia)'))
+          .map((n) => `${n} (${listas[n].length}):\n` + (listas[n].map((m) => `  • ${m.grupo ? '[grupo] ' : ''}${m.nome || nomeDe(m.numero) || '(sem nome)'} — ${m.numero}`).join('\n') || '  (vazia)'))
           .join('\n\n')
       )
     }
@@ -454,11 +554,11 @@ function criarServidor() {
     {
       title: 'Criar ou editar uma lista',
       description:
-        'Cria a lista se não existir e adiciona/remove telefones (só dígitos, com DDI+DDD). Resolva cada pessoa com whatsapp_buscar_contato antes e confirme com o usuário quem entra. "apagar: true" remove a lista inteira.',
+        'Cria a lista se não existir e adiciona/remove telefones (só dígitos, com DDI+DDD) ou grupos seguidos (nome ou jid). Resolva cada pessoa com whatsapp_buscar_contato antes e confirme com o usuário quem entra. "apagar: true" remove a lista inteira.',
       inputSchema: {
-        lista: z.string().min(2).describe('Nome da lista, ex.: Parceiros MAP'),
-        adicionar: z.array(z.string()).default([]).describe('Telefones a incluir'),
-        remover: z.array(z.string()).default([]).describe('Telefones a tirar'),
+        lista: z.string().min(2).describe('Nome da lista, ex.: Parceiros MEPPI'),
+        adicionar: z.array(z.string()).default([]).describe('Telefones ou grupos (nome/jid) a incluir'),
+        remover: z.array(z.string()).default([]).describe('Telefones ou grupos a tirar'),
         apagar: z.boolean().default(false).describe('Apagar a lista inteira'),
       },
     },
@@ -471,18 +571,27 @@ function criarServidor() {
       }
       listas[chave] ||= []
       const invalidos = []
+      const ehTelefone = (t) => !t.includes('@') && soDigitos(t).length >= 10 && soDigitos(t).length <= 15
       for (const t of adicionar) {
-        const d = soDigitos(t)
-        if (d.length < 10 || d.length > 15) { invalidos.push(t); continue }
-        if (!listas[chave].some((m) => m.numero === d)) listas[chave].push({ numero: d, nome: nomeDe(d) })
+        if (ehTelefone(t)) {
+          const d = soDigitos(t)
+          if (!listas[chave].some((m) => m.numero === d)) listas[chave].push({ numero: d, nome: nomeDe(d) })
+          continue
+        }
+        const g = acharGrupo(t)
+        if (!g) { invalidos.push(`${t} (não é telefone nem grupo conhecido)`); continue }
+        if (g.ambiguos) { invalidos.push(`${t} (vários grupos: ${g.ambiguos.map((x) => x.nome).join(' / ')})`); continue }
+        if (!grupoSeguido(g.jid)) { invalidos.push(`${g.nome} (grupo não seguido)`); continue }
+        if (!listas[chave].some((m) => m.numero === g.jid)) listas[chave].push({ numero: g.jid, nome: g.nome, grupo: true })
       }
       for (const t of remover) {
-        const d = soDigitos(t)
-        listas[chave] = listas[chave].filter((m) => m.numero !== d)
+        const g = ehTelefone(t) ? null : acharGrupo(t)
+        const alvo = g && !g.ambiguos ? g.jid : soDigitos(t)
+        listas[chave] = listas[chave].filter((m) => m.numero !== alvo && m.numero !== t)
       }
       salvarListas()
-      const aviso = invalidos.length ? `\nIgnorados (não parecem telefone): ${invalidos.join(', ')}` : ''
-      return texto(`Lista "${chave}" agora tem ${listas[chave].length}:\n` + listas[chave].map((m) => `  • ${m.nome || '(sem nome)'} — ${m.numero}`).join('\n') + aviso)
+      const aviso = invalidos.length ? `\nIgnorados: ${invalidos.join('; ')}` : ''
+      return texto(`Lista "${chave}" agora tem ${listas[chave].length}:\n` + listas[chave].map((m) => `  • ${m.grupo ? '[grupo] ' : ''}${m.nome || '(sem nome)'} — ${m.numero}`).join('\n') + aviso)
     }
   )
 
@@ -491,16 +600,19 @@ function criarServidor() {
     {
       title: 'Enviar a mesma mensagem para uma lista',
       description:
-        `Dispara um texto para todos de uma lista, um por um, com intervalo aleatório de ${INTERVALO_LOTE[0]} a ${INTERVALO_LOTE[1]} s, em segundo plano. "{nome}" no texto vira o primeiro nome de cada um. Responde na hora com o id do lote; acompanhe com whatsapp_lote_status. SÓ chame depois de mostrar ao usuário a lista completa e o texto final e receber um "sim" explícito. Respeita o limite de ${ENVIOS_POR_HORA} envios/hora: o que passar fica marcado como "limite".`,
+        `Dispara um texto (ou um arquivo com legenda) para todos de uma lista, pessoas e grupos, um por um, com intervalo aleatório de ${INTERVALO_LOTE[0]} a ${INTERVALO_LOTE[1]} s, em segundo plano. "{nome}" no texto vira o primeiro nome de cada pessoa (ou o nome do grupo). Responde na hora com o id do lote; acompanhe com whatsapp_lote_status. SÓ chame depois de mostrar ao usuário a lista completa e o texto final e receber um "sim" explícito. Respeita o limite de ${ENVIOS_POR_HORA} envios/hora: passou, o lote pausa sozinho e continua quando a hora vira.`,
       inputSchema: {
         lista: z.string().min(2).describe('Nome da lista'),
-        texto: z.string().min(1).max(4000).describe('Mensagem; pode usar {nome}'),
+        texto: z.string().max(4000).default('').describe('Mensagem (ou legenda do arquivo); pode usar {nome}'),
+        arquivo: z.string().optional().describe('Id de arquivo subido (POST /t/<token>/enviar/arquivos ou whatsapp_enviar_arquivo) ou de mensagem recebida com arquivo'),
       },
     },
-    async ({ lista, texto: corpo }) => {
+    async ({ lista, texto: corpo, arquivo }) => {
       const chave = Object.keys(listas).find((n) => semAcento(n) === semAcento(lista))
       if (!chave) return erro(`Lista "${lista}" não existe.`)
       if (!listas[chave].length) return erro(`Lista "${chave}" está vazia.`)
+      if (!corpo && !arquivo) return erro('Informe o texto, o arquivo, ou os dois.')
+      if (arquivo && !acharEnviavel(arquivo)) return erro(`Não achei o arquivo "${arquivo}".`)
       const emAndamento = Object.values(lotes).find((l) => !l.terminado)
       if (emAndamento) return erro(`Já existe um lote em andamento (${emAndamento.id}). Espere terminar.`)
       try {
@@ -511,8 +623,8 @@ function criarServidor() {
       }
       const id = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
       const lote = {
-        id, lista: chave, texto: corpo, iniciado: new Date().toISOString(), terminado: null,
-        itens: listas[chave].map((m) => ({ numero: m.numero, nome: m.nome || nomeDe(m.numero), estado: 'aguardando' })),
+        id, lista: chave, texto: corpo, arquivo: arquivo || null, iniciado: new Date().toISOString(), terminado: null,
+        itens: listas[chave].map((m) => ({ numero: m.numero, nome: m.nome || nomeDe(m.numero), grupo: Boolean(m.grupo), estado: 'aguardando' })),
       }
       lotes[id] = lote
       salvarLotes()
@@ -520,8 +632,8 @@ function criarServidor() {
       const restante = Math.max(0, ENVIOS_POR_HORA - envios.length)
       const previsao = Math.round((lote.itens.length * (INTERVALO_LOTE[0] + INTERVALO_LOTE[1])) / 2 / 60)
       return texto(
-        `Lote ${id} iniciado para ${lote.itens.length} pessoa(s) da lista "${chave}". Previsão: ~${Math.max(1, previsao)} min.` +
-          (lote.itens.length > restante ? `\nAtenção: só cabem mais ${restante} envios nesta hora; os demais ficarão como "limite".` : '') +
+        `Lote ${id} iniciado para ${lote.itens.length} destino(s) da lista "${chave}"${arquivo ? ' com arquivo' : ''}. Previsão: ~${Math.max(1, previsao)} min.` +
+          (lote.itens.length > restante ? `\nAtenção: só cabem mais ${restante} envios nesta hora; o lote pausa sozinho e retoma quando a hora virar.` : '') +
           `\nAcompanhe com whatsapp_lote_status (id ${id}).`
       )
     }
@@ -806,6 +918,18 @@ app.get('/t/:token/arquivos/:id', (req, res) => {
   res.setHeader('Content-Type', m.arquivo.mime || 'application/octet-stream')
   res.setHeader('Content-Disposition', `inline; filename="${nomeSeguro(m.arquivo.nome)}"`)
   res.sendFile(caminho)
+})
+
+/** Upload de um arquivo para enviar depois (corpo cru; Content-Type = tipo do arquivo; ?nome=foto.jpg). */
+app.post('/t/:token/enviar/arquivos', express.raw({ type: () => true, limit: `${ENVIAVEL_MAX_BYTES}b` }), (req, res) => {
+  if (req.params.token !== TOKEN) return res.status(401).json({ ok: false, erro: 'token inválido' })
+  try {
+    const nome = String(req.query.nome || 'arquivo').slice(0, 120)
+    const e = guardarEnviavel(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), nome, req.get('content-type') || 'application/octet-stream')
+    res.json({ ok: true, id: e.id, nome: e.nome, mime: e.mime, tamanho: e.tamanho, tipo: tipoDeMime(e.mime) })
+  } catch (err) {
+    res.status(422).json({ ok: false, erro: err.message })
+  }
 })
 
 function autenticar(req, res, next) {
