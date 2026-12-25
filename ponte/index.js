@@ -22,7 +22,8 @@ import { Boom } from '@hapi/boom'
 // Biblioteca 7.x (pacote renomeado para "baileys"): é a versão que entende o
 // identificador @lid, que o WhatsApp passou a usar nas conversas individuais.
 // Na 6.x as mensagens desse formato chegavam sem conteúdo (Bad MAC).
-import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, downloadMediaMessage } from 'baileys'
+import { makeWASocket, makeCacheableSignalKeyStore, DisconnectReason, fetchLatestBaileysVersion, downloadMediaMessage } from 'baileys'
+import { usarSessaoSqlite, sessaoExiste } from './sessao-sqlite.js'
 
 const executar = promisify(execFile)
 
@@ -237,6 +238,22 @@ async function telefoneDe(sock, m) {
   return null
 }
 
+/** Telefone por trás de um jid solto (@s.whatsapp.net direto; @lid pelo mapa do Baileys). */
+async function telefoneDoJid(sock, jid) {
+  if (typeof jid !== 'string') return null
+  if (jid.endsWith('@s.whatsapp.net')) return soNumero(jid)
+  try {
+    const pn = await sock.signalRepository?.lidMapping?.getPNForLID?.(jid)
+    if (typeof pn === 'string' && pn.includes('@')) return soNumero(pn)
+  } catch {
+    // mapa de LID não disponível
+  }
+  return null
+}
+
+// proto.WebMessageInfo.Status
+const NOME_STATUS = { 0: 'erro', 1: 'pendente', 2: 'servidor', 3: 'entregue', 4: 'lida', 5: 'tocada' }
+
 /** Baixa o arquivo da mensagem (foto, áudio...). Nulo se não der ou se for grande demais. */
 async function baixarArquivo(sock, m, info) {
   if (!info.midia) return null
@@ -320,7 +337,9 @@ async function abrirSessao(id, rotulo) {
     if (atual.estado === 'conectado' || atual.estado === 'aguardando_qr') return atual
   }
 
-  const { state, saveCreds } = await useMultiFileAuthState(`${PASTA}/${id}`)
+  // Sessão num banco SQLite único (ver sessao-sqlite.js): cada chave numa
+  // linha, cada gravação numa transação — nada de arquivo truncado.
+  const { state, saveCreds } = await usarSessaoSqlite(`${PASTA}/${id}`, log)
   const { version } = await fetchLatestBaileysVersion()
 
   // Quando um pacote não abre (chaves fora de sincronia logo depois de parear),
@@ -336,7 +355,8 @@ async function abrirSessao(id, rotulo) {
 
   const sock = makeWASocket({
     version,
-    auth: state,
+    // As chaves mais usadas ficam em memória; o banco é a fonte da verdade.
+    auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, pino({ level: 'silent' })) },
     logger: pino({ level: 'silent' }),
     msgRetryCounterCache: contadorDeTentativas,
     retryRequestDelayMs: 2000,
@@ -428,14 +448,32 @@ async function abrirSessao(id, rotulo) {
     if (total) log.info({ id, total, conversas: porConversa.size }, 'histórico recebido')
   })
 
-  // Entregue / lida do que a oficina mandou.
+  // Andamento do que foi enviado daqui: aceito pelo servidor, entregue, lida.
+  // "Enviado" na hora do envio só quer dizer que saiu do socket; é este evento
+  // que diz se chegou de fato.
   sock.ev.on('messages.update', async (atualizacoes) => {
     for (const a of atualizacoes) {
       const status = a.update?.status
-      if (!status || !a.key?.id) continue
-      // 3 = entregue, 4 = lida, 5 = tocada (áudio)
-      const estado = status >= 4 ? 'read' : status === 3 ? 'delivered' : null
-      if (estado) await avisar({ sessao: id, tipo: 'status', id: a.key.id, status: estado })
+      if (status === undefined || status === null || !a.key?.id) continue
+      await avisar({
+        sessao: id, tipo: 'status', id: a.key.id, jid: a.key.remoteJid || null, minha: Boolean(a.key.fromMe),
+        status: NOME_STATUS[status] || String(status), em: Math.floor(Date.now() / 1000),
+      })
+    }
+  })
+
+  // Em grupo o status acima é o do conjunto; quem recebeu/leu, um por um, vem aqui.
+  sock.ev.on('message-receipt.update', async (recibos) => {
+    for (const r of recibos) {
+      if (!r.key?.id || !r.receipt?.userJid) continue
+      const de = r.receipt.userJid
+      await avisar({
+        sessao: id, tipo: 'recibo', id: r.key.id, jid: r.key.remoteJid || null, minha: Boolean(r.key.fromMe),
+        de, telefone: await telefoneDoJid(sock, de),
+        entregueEm: Number(r.receipt.receiptTimestamp) || null,
+        lidoEm: Number(r.receipt.readTimestamp) || null,
+        tocadoEm: Number(r.receipt.playedTimestamp) || null,
+      })
     }
   })
 
@@ -742,7 +780,7 @@ async function restaurarSessoes() {
   }
 
   for (const id of pastas) {
-    if (!fs.existsSync(`${PASTA}/${id}/creds.json`)) continue
+    if (!sessaoExiste(`${PASTA}/${id}`)) continue
 
     try {
       log.info({ id }, 'restaurando sessão')

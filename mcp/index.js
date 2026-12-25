@@ -54,6 +54,8 @@ const ARQ_GRUPOS = path.join(DADOS, 'grupos.json')
 const PASTA_ARQUIVOS = path.join(DADOS, 'arquivos')
 const PASTA_ENVIAVEIS = path.join(DADOS, 'para-enviar')
 const ARQ_ENVIAVEIS = path.join(DADOS, 'enviaveis.json')
+const ARQ_ENTREGAS = path.join(DADOS, 'entregas.json')
+const MAX_ENTREGAS = 3000
 const ENVIAVEL_MAX_BYTES = 20 * 1024 * 1024
 fs.mkdirSync(PASTA_ARQUIVOS, { recursive: true })
 const INTERVALO_LOTE = [Number(process.env.LOTE_MIN_SEG || 5), Number(process.env.LOTE_MAX_SEG || 15)]
@@ -81,6 +83,12 @@ let grupos = { conhecidos: {}, seguidos: [] }
 let bytesArquivos = 0
 /** arquivos subidos para enviar: id -> {nome, mime, tamanho, caminho, em} */
 let enviaveis = {}
+/**
+ * Andamento do que foi enviado daqui, por id de mensagem: status do conjunto
+ * (pendente → servidor → entregue → lida) e, em grupo, o recibo de cada pessoa.
+ * @type {Record<string, {status:string|null, em:number, jid:string|null, recibos:Record<string,{nome:string|null, entregue:number|null, lido:number|null, tocado:number|null}>}>}
+ */
+let entregas = {}
 
 function carregar() {
   try { grupos = { conhecidos: {}, seguidos: [], ...JSON.parse(fs.readFileSync(ARQ_GRUPOS, 'utf8')) } } catch { /* primeira vez */ }
@@ -88,6 +96,7 @@ function carregar() {
   try { listas = JSON.parse(fs.readFileSync(ARQ_LISTAS, 'utf8')) } catch { /* primeira vez */ }
   try { lotes = JSON.parse(fs.readFileSync(ARQ_LOTES, 'utf8')) } catch { /* primeira vez */ }
   try { enviaveis = JSON.parse(fs.readFileSync(ARQ_ENVIAVEIS, 'utf8')) } catch { /* primeira vez */ }
+  try { entregas = JSON.parse(fs.readFileSync(ARQ_ENTREGAS, 'utf8')) } catch { /* primeira vez */ }
   try {
     for (const c of JSON.parse(fs.readFileSync(ARQ_CONTATOS, 'utf8'))) contatos.set(c.numero, c)
   } catch { /* primeira vez */ }
@@ -124,6 +133,41 @@ function salvarContatos() {
   }, 1500)
 }
 const salvarEstado = () => fs.writeFileSync(ARQ_ESTADO, JSON.stringify(estado))
+let salvarEntregasAgendado = null
+function salvarEntregas() {
+  clearTimeout(salvarEntregasAgendado)
+  salvarEntregasAgendado = setTimeout(() => {
+    const ids = Object.keys(entregas)
+    if (ids.length > MAX_ENTREGAS) {
+      for (const id of ids.sort((a, b) => entregas[a].em - entregas[b].em).slice(0, ids.length - MAX_ENTREGAS)) delete entregas[id]
+    }
+    fs.writeFileSync(ARQ_ENTREGAS, JSON.stringify(entregas))
+  }, 1500)
+}
+
+const ORDEM_STATUS = { erro: -1, pendente: 0, servidor: 1, entregue: 2, lida: 3, tocada: 4 }
+const entregaDe = (id, jid) => (entregas[id] ||= { status: null, em: Math.floor(Date.now() / 1000), jid: jid || null, recibos: {} })
+
+/** Linha curta com o andamento de um envio: "✓✓ lida", "entregue a 3 de 4"... */
+function descreverEntrega(id, grupo = false) {
+  const e = id ? entregas[id] : null
+  if (!e) return 'sem confirmação ainda'
+  const r = Object.values(e.recibos)
+  if (grupo) {
+    const total = r.length
+    const lidos = r.filter((x) => x.lido || x.tocado).length
+    const entregues = r.filter((x) => x.entregue || x.lido || x.tocado).length
+    if (!total) return e.status === 'erro' ? '✗ erro no envio' : (ORDEM_STATUS[e.status] ?? -2) >= ORDEM_STATUS.servidor ? 'no servidor, ninguém confirmou ainda' : e.status === 'pendente' ? '🕓 pendente (não saiu)' : 'sem confirmação ainda'
+    return `entregue a ${entregues}, lida por ${lidos} (${total} com recibo)`
+  }
+  const st = e.status
+  if (st === 'erro') return '✗ erro no envio'
+  if (st === 'lida' || st === 'tocada') return '✓✓ lida'
+  if (st === 'entregue') return '✓✓ entregue'
+  if (st === 'servidor') return '✓ no servidor, não entregue ainda'
+  if (st === 'pendente') return '🕓 pendente (não saiu)'
+  return 'sem confirmação ainda'
+}
 const salvarListas = () => fs.writeFileSync(ARQ_LISTAS, JSON.stringify(listas, null, 1))
 const salvarEnviaveis = () => fs.writeFileSync(ARQ_ENVIAVEIS, JSON.stringify(enviaveis, null, 1))
 const salvarLotes = () => fs.writeFileSync(ARQ_LOTES, JSON.stringify(lotes))
@@ -334,8 +378,8 @@ async function rodarLote(lote) {
     try {
       const destino = item.grupo ? { jid: item.numero } : { para: item.numero }
       const texto = (lote.texto || '').replaceAll('{nome}', item.grupo ? (item.nome || '') : primeiroNome(item.nome || nomeDe(item.numero)))
-      if (env) await enviarArquivo(destino, env, texto, lote.id)
-      else await enviarUm(destino, texto, lote.id)
+      const registro = env ? await enviarArquivo(destino, env, texto, lote.id) : await enviarUm(destino, texto, lote.id)
+      item.id = registro.id || null
       item.estado = 'enviado'
       item.em = new Date().toISOString()
     } catch (e) {
@@ -353,7 +397,7 @@ async function rodarLote(lote) {
 
 function resumoLote(l) {
   const n = (e) => l.itens.filter((i) => i.estado === e).length
-  const linhas = l.itens.map((i) => `  ${i.estado === 'enviado' ? '✓' : i.estado === 'aguardando' ? '…' : '✗'} ${i.grupo ? '[grupo] ' : ''}${i.nome || i.numero} (${i.numero})${i.erro ? ` — ${i.erro}` : ''}`)
+  const linhas = l.itens.map((i) => `  ${i.estado === 'enviado' ? '✓' : i.estado === 'aguardando' ? '…' : '✗'} ${i.grupo ? '[grupo] ' : ''}${i.nome || i.numero} (${i.numero})${i.erro ? ` — ${i.erro}` : ''}${i.estado === 'enviado' ? ` — ${descreverEntrega(i.id, i.grupo)}` : ''}`)
   const pausa = !l.terminado && l.pausadoAte ? ` — pausado pelo limite da hora até ${quando(Math.floor(new Date(l.pausadoAte).getTime() / 1000))}` : ''
   const anexo = l.arquivo ? `\n📎 ${enviaveis[l.arquivo]?.nome || l.arquivo}` : ''
   return `Lote ${l.id} — lista "${l.lista}" — ${l.terminado ? 'terminado' : 'em andamento'}${pausa}${anexo}\nEnviados ${n('enviado')}, aguardando ${n('aguardando')}, falhou ${n('falhou')}, limite ${n('limite')}\n${linhas.join('\n')}`
@@ -482,7 +526,7 @@ function criarServidor() {
       if (!podeEnviar()) return erro(`Limite de ${ENVIOS_POR_HORA} envios por hora atingido. Espere um pouco.`)
       try {
         const registro = await enviarUm(destino, corpo)
-        return texto(`Enviado para ${registro.nome ? `${registro.nome} (${registro.para})` : registro.para}.`)
+        return texto(`Enviado para ${registro.nome ? `${registro.nome} (${registro.para})` : registro.para} (id ${registro.id || '?'}). Confirme a entrega com whatsapp_entregas.`)
       } catch (e) {
         return erro(`Falha ao enviar: ${e.message}`)
       }
@@ -522,7 +566,7 @@ function criarServidor() {
       if (!podeEnviar()) return erro(`Limite de ${ENVIOS_POR_HORA} envios por hora atingido. Espere um pouco.`)
       try {
         const r = await enviarArquivo(destino, env, legenda)
-        return texto(`Enviado "${env.nome}" (${tipoDeMime(env.mime)}, ${legivel(env.tamanho)}) para ${r.nome ? `${r.nome} (${r.para})` : r.para}.`)
+        return texto(`Enviado "${env.nome}" (${tipoDeMime(env.mime)}, ${legivel(env.tamanho)}) para ${r.nome ? `${r.nome} (${r.para})` : r.para} (id ${r.id || '?'}). Confirme a entrega com whatsapp_entregas.`)
       } catch (e) {
         return erro(`Falha ao enviar: ${e.message}`)
       }
@@ -699,7 +743,7 @@ function criarServidor() {
       if (!lista.length) return texto(`Nenhuma mensagem guardada com ${g?.nome || contato}.`)
       const nome = g ? `o grupo ${g.nome}` : nomeDe(contato) || lista[0].nome || contato
       return texto(
-        `Conversa com ${nome}:\n` + lista.map((m) => `[${quando(m.em)}] ${autorDe(m)}: ${rotuloMensagem(m)}`).join('\n')
+        `Conversa com ${nome}:\n` + lista.map((m) => `[${quando(m.em)}] ${autorDe(m)}: ${rotuloMensagem(m)}${m.minha && entregas[m.id] ? ` (${descreverEntrega(m.id, m.grupo)})` : ''}`).join('\n')
       )
     }
   )
@@ -830,6 +874,43 @@ function criarServidor() {
   )
 
   server.registerTool(
+    'whatsapp_entregas',
+    {
+      title: 'Confirmar entrega do que foi enviado',
+      description:
+        'Mostra se cada envio feito daqui chegou de fato: pendente, no servidor, entregue ou lida; em grupo, quem recebeu e quem leu, um por um. Use isto para verificar envios em vez de perguntar às pessoas. Por lote, por ids de mensagem, ou os últimos envios.',
+      inputSchema: {
+        lote: z.string().optional().describe('Id de um lote (whatsapp_lote_status)'),
+        ids: z.array(z.string()).default([]).describe('Ids de mensagens enviadas'),
+        ultimos: z.number().int().min(1).max(100).default(10).describe('Sem lote nem ids: quantos envios recentes olhar'),
+      },
+    },
+    async ({ lote, ids, ultimos }) => {
+      let registros = []
+      if (lote) {
+        const l = lotes[lote]
+        if (!l) return erro(`Lote "${lote}" não existe.`)
+        registros = l.itens.filter((i) => i.estado === 'enviado').map((i) => ({ id: i.id, para: i.numero, nome: i.nome, grupo: i.grupo, em: i.em ? Math.floor(new Date(i.em).getTime() / 1000) : null }))
+      } else {
+        let linhas = []
+        try { linhas = fs.readFileSync(ARQ_ENVIOS, 'utf8').split('\n').filter(Boolean).map((x) => { try { return JSON.parse(x) } catch { return null } }).filter(Boolean) } catch { /* sem envios */ }
+        registros = ids.length ? linhas.filter((r) => ids.includes(r.id)) : linhas.slice(-ultimos)
+        registros = registros.map((r) => ({ ...r, grupo: ehGrupo(r.para), nome: r.nome || nomeDe(r.para) }))
+        for (const id of ids) if (!registros.some((r) => r.id === id)) registros.push({ id, para: entregas[id]?.jid || '?', nome: null, grupo: ehGrupo(entregas[id]?.jid), em: entregas[id]?.em || null })
+      }
+      if (!registros.length) return texto('Nenhum envio para conferir.')
+      const saida = registros.map((r) => {
+        const cabeca = `• ${r.em ? quando(r.em) + ' — ' : ''}${r.grupo ? '[grupo] ' : ''}${r.nome || r.para}${r.nome ? ` (${r.para})` : ''}${r.texto ? ` — "${String(r.texto).slice(0, 40)}"` : ''}: ${descreverEntrega(r.id, r.grupo)}`
+        const e = r.id ? entregas[r.id] : null
+        if (!r.grupo || !e || !Object.keys(e.recibos).length) return cabeca
+        const pessoas = Object.entries(e.recibos).map(([chave, x]) => `    ${x.lido || x.tocado ? '✓✓ leu' : x.entregue ? '✓✓ recebeu' : '…'} ${x.nome || nomeDe(chave) || chave}${x.nome || nomeDe(chave) ? ` (${chave})` : ''}`)
+        return cabeca + '\n' + pessoas.join('\n')
+      })
+      return texto(saida.join('\n') + '\n\nObs.: "no servidor" sem recibo por vários minutos, com a pessoa online, costuma ser aparelho que não conseguiu abrir a mensagem ("Aguardando mensagem").')
+    }
+  )
+
+  server.registerTool(
     'whatsapp_desconectar',
     {
       title: 'Desconectar o WhatsApp',
@@ -899,8 +980,29 @@ app.post('/webhooks/whatsapp-ponte', express.json({ limit: '30mb' }), (req, res)
         log('info', 'conexão', { estado: e.estado })
         if (e.estado === 'conectado' && grupos.seguidos.length) sincronizarGrupos()
         break
+      case 'status': {
+        if (!e.id || !e.minha) break
+        const d = entregaDe(e.id, e.jid)
+        const novo = String(e.status || '')
+        if ((ORDEM_STATUS[novo] ?? -2) >= (ORDEM_STATUS[d.status] ?? -2) || novo === 'erro') d.status = novo
+        salvarEntregas()
+        break
+      }
+      case 'recibo': {
+        if (!e.id || !e.minha) break
+        const d = entregaDe(e.id, e.jid)
+        const chave = soDigitos(e.telefone) || e.de
+        const r = d.recibos[chave] || { nome: null, entregue: null, lido: null, tocado: null }
+        r.nome = nomeDe(chave) || r.nome
+        if (e.entregueEm) r.entregue = e.entregueEm
+        if (e.lidoEm) r.lido = e.lidoEm
+        if (e.tocadoEm) r.tocado = e.tocadoEm
+        d.recibos[chave] = r
+        salvarEntregas()
+        break
+      }
       default:
-        break // status de entrega etc.: não precisamos
+        break
     }
   } catch (err) {
     log('warn', 'evento mal formado', { erro: err.message })

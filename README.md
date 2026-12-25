@@ -68,11 +68,14 @@ reinício. Se o celular ficar ~14 dias sem internet, precisa parear de novo.
 - `whatsapp_conversas_recentes` — últimas conversas, uma linha por contato
 - `whatsapp_mensagens` — histórico com um contato
 - `whatsapp_desconectar` — sai da sessão (só a pedido)
-- `whatsapp_lista_ver` / `whatsapp_lista_editar` — listas de contatos (ex.: "Parceiros MAP")
+- `whatsapp_lista_ver` / `whatsapp_lista_editar` — listas de contatos (ex.: "Parceiros MEPPI")
 - `whatsapp_enviar_lista` — a mesma mensagem para toda a lista, um por um, com intervalo
   aleatório (`LOTE_MIN_SEG`/`LOTE_MAX_SEG`, padrão 5 a 15 s); `{nome}` vira o primeiro nome
 - `whatsapp_lote_status` — quem já recebeu e quem falhou; passou do limite da hora, o lote pausa
   sozinho e retoma quando a hora vira
+- `whatsapp_entregas` — confirma se cada envio chegou de fato (pendente → no servidor → entregue → lida;
+  em grupo, quem recebeu e quem leu, um por um). "Enviado" na hora do envio só quer dizer que saiu
+  do socket; é esta ferramenta que diz se a pessoa recebeu, sem precisar perguntar a ela
 - `whatsapp_enviar_arquivo` — imagem, vídeo ou documento com legenda, para pessoa ou grupo seguido;
   o arquivo sobe antes por `POST /t/<token>/enviar/arquivos?nome=x.jpg` (corpo cru, até 20 MB) ou vai
   em base64 na própria chamada. Listas também aceitam grupos seguidos, e `whatsapp_enviar_lista`
@@ -113,4 +116,6 @@ ssh -i ~/.ssh/gestao_deploy root@179.236.251.209 'systemctl status zap-ponte zap
 
 Logs em `/opt/zap-claude/logs/`, rodados pelo logrotate a cada 50 MB (5 cópias comprimidas). Segredos em `/opt/zap-claude/{ponte,mcp}/.env`.
 
-Se a ponte parar de receber mensagens (log cheio de `Bad MAC`), a sessão do WhatsApp corrompeu: pare a ponte, tire a pasta `/opt/zap-claude/sessoes/claude` **para fora** de `sessoes/` (a ponte carrega toda pasta que estiver lá como sessão), suba de novo e pareie com `whatsapp_conectar`. Grupos seguidos, listas e mensagens guardadas não se perdem.
+A sessão do WhatsApp fica num único banco SQLite, `/opt/zap-claude/sessoes/claude/sessao.sqlite` (SQLite embutido no Node, sem dependência extra): cada chave é uma linha e cada gravação uma transação, então uma queda no meio não deixa chave truncada. Instalações antigas, com a sessão espalhada em milhares de `.json`, são importadas para o banco na primeira subida; os `.json` antigos podem ser apagados depois.
+
+Se mesmo assim a ponte parar de receber mensagens (log cheio de `Bad MAC`, "Aguardando mensagem" no celular de quem recebe), a sessão corrompeu: pare a ponte, tire a pasta `/opt/zap-claude/sessoes/claude` **para fora** de `sessoes/` (a ponte carrega toda pasta que estiver lá como sessão), suba de novo e pareie com `whatsapp_conectar`. Grupos seguidos, listas e mensagens guardadas não se perdem.
