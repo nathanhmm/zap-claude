@@ -900,7 +900,7 @@ function criarServidor() {
       }
       if (!registros.length) return texto('Nenhum envio para conferir.')
       const saida = registros.map((r) => {
-        const cabeca = `• ${r.em ? quando(r.em) + ' — ' : ''}${r.grupo ? '[grupo] ' : ''}${r.nome || r.para}${r.nome ? ` (${r.para})` : ''}${r.texto ? ` — "${String(r.texto).slice(0, 40)}"` : ''}: ${descreverEntrega(r.id, r.grupo)}`
+        const cabeca = `• ${r.em ? quando(r.em) + ' — ' : ''}${r.grupo ? '[grupo] ' : ''}${r.nome || r.para}${r.nome ? ` (${r.para})` : ''}${r.texto ? ` — "${String(r.texto).replace(/\s+/g, ' ').slice(0, 40)}"` : ''}: ${descreverEntrega(r.id, r.grupo)}`
         const e = r.id ? entregas[r.id] : null
         if (!r.grupo || !e || !Object.keys(e.recibos).length) return cabeca
         const pessoas = Object.entries(e.recibos).map(([chave, x]) => `    ${x.lido || x.tocado ? '✓✓ leu' : x.entregue ? '✓✓ recebeu' : '…'} ${x.nome || nomeDe(chave) || chave}${x.nome || nomeDe(chave) ? ` (${chave})` : ''}`)
