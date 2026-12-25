@@ -32,8 +32,9 @@ id -u "$USUARIO" >/dev/null 2>&1 || useradd --system --create-home --home-dir "$
 mkdir -p "$RAIZ"/{ponte,mcp,sessoes,dados,logs}
 
 echo "==> Código"
-install -m 644 "$ORIGEM/ponte/index.js" "$ORIGEM/ponte/package.json" "$RAIZ/ponte/"
-install -m 644 "$ORIGEM/mcp/index.js" "$ORIGEM/mcp/package.json" "$RAIZ/mcp/"
+# Todo .js e package*.json de cada pasta (a ponte tem mais de um módulo).
+install -m 644 "$ORIGEM"/ponte/*.js "$ORIGEM"/ponte/package*.json "$RAIZ/ponte/"
+install -m 644 "$ORIGEM"/mcp/*.js "$ORIGEM"/mcp/package*.json "$RAIZ/mcp/"
 
 echo "==> Segredos"
 if [ ! -f "$RAIZ/ponte/.env" ]; then
