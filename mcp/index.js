@@ -349,11 +349,12 @@ function podeEnviar() {
 }
 
 /** Envia um texto e registra. Lança erro se a ponte recusar. */
-async function enviarUm(destino, corpo, lote = null) {
-  const r = await ponte('POST', `/sessoes/${SESSAO}/enviar`, { ...destino, texto: corpo })
+async function enviarUm(destino, corpo, lote = null, mencionar = []) {
+  const r = await ponte('POST', `/sessoes/${SESSAO}/enviar`, { ...destino, texto: corpo, mencionar })
   envios.push(Date.now())
   const para = destino.para || destino.jid
   const registro = { em: Math.floor(Date.now() / 1000), para, nome: nomeDe(para), texto: corpo, id: r.id || null, lote }
+  if (Array.isArray(r.naoEncontrados) && r.naoEncontrados.length) registro.mencoesNaoEncontradas = r.naoEncontrados
   fs.appendFileSync(ARQ_ENVIOS, JSON.stringify(registro) + '\n')
   log('info', 'mensagem enviada', { para, id: registro.id, lote })
   return registro
@@ -513,20 +514,22 @@ function criarServidor() {
     {
       title: 'Enviar mensagem de texto',
       description:
-        'Envia um texto pelo WhatsApp pareado. "para" é o telefone com DDI e DDD (ex.: 5575981775467) ou o jid exato vindo de whatsapp_buscar_contato. Nunca invente número: resolva o contato antes. Só envie o que o usuário pediu explicitamente. Há um limite de envios por hora.',
+        'Envia um texto pelo WhatsApp pareado. "para" é o telefone com DDI e DDD (ex.: 5575981775467) ou o jid exato vindo de whatsapp_buscar_contato. Nunca invente número: resolva o contato antes. Só envie o que o usuário pediu explicitamente. Há um limite de envios por hora. Para marcar pessoas num grupo, escreva "@<telefone>" no texto (ex.: "@5585999990000, segue...") e passe os mesmos telefones em "mencionar"; a ponte troca pelo marcador que o grupo usa.',
       inputSchema: {
         para: z.string().describe('Telefone com DDI+DDD (só dígitos) ou jid'),
         texto: z.string().min(1).max(4000).describe('Texto da mensagem'),
+        mencionar: z.array(z.string()).max(50).optional().describe('Telefones (só dígitos) das pessoas a marcar; cada um deve aparecer no texto como "@<telefone>"'),
       },
     },
-    async ({ para, texto: corpo }) => {
+    async ({ para, texto: corpo, mencionar = [] }) => {
       const destino = resolverDestino(para)
       if (!destino) return erro(`Destinatário inválido: "${para}". Use só dígitos com DDI+DDD (ex.: 5575981775467) ou um jid.`)
       if (destino.jid && ehGrupo(destino.jid) && !grupoSeguido(destino.jid)) return erro('Só envio para grupos que estão sendo seguidos (whatsapp_grupos).')
       if (!podeEnviar()) return erro(`Limite de ${ENVIOS_POR_HORA} envios por hora atingido. Espere um pouco.`)
       try {
-        const registro = await enviarUm(destino, corpo)
-        return texto(`Enviado para ${registro.nome ? `${registro.nome} (${registro.para})` : registro.para} (id ${registro.id || '?'}). Confirme a entrega com whatsapp_entregas.`)
+        const registro = await enviarUm(destino, corpo, null, mencionar)
+        const aviso = registro.mencoesNaoEncontradas?.length ? ` Atenção: não achei no grupo para marcar: ${registro.mencoesNaoEncontradas.join(', ')}.` : ''
+        return texto(`Enviado para ${registro.nome ? `${registro.nome} (${registro.para})` : registro.para} (id ${registro.id || '?'}).${aviso} Confirme a entrega com whatsapp_entregas.`)
       } catch (e) {
         return erro(`Falha ao enviar: ${e.message}`)
       }

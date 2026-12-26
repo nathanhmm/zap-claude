@@ -64,7 +64,7 @@ reinício. Se o celular ficar ~14 dias sem internet, precisa parear de novo.
 - `whatsapp_status` — conectado? qual número?
 - `whatsapp_conectar` — QR Code para parear
 - `whatsapp_buscar_contato` — acha pessoa por nome ou dígitos do telefone
-- `whatsapp_enviar` — envia texto (telefone com DDI+DDD ou jid)
+- `whatsapp_enviar` — envia texto (telefone com DDI+DDD ou jid); em grupo, `mencionar: [telefones]` marca pessoas (escreva `@<telefone>` no texto)
 - `whatsapp_conversas_recentes` — últimas conversas, uma linha por contato
 - `whatsapp_mensagens` — histórico com um contato
 - `whatsapp_desconectar` — sai da sessão (só a pedido)

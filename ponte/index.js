@@ -589,6 +589,48 @@ function sessaoPronta(req, res) {
   return s
 }
 
+/**
+ * Menções em grupo: recebe telefones (só dígitos) e devolve { texto, mentions }.
+ * Em grupo com endereçamento por LID o WhatsApp espera "@<lid>" no texto e o
+ * jid @lid em mentionedJid (é assim que os próprios aparelhos mandam); em grupo
+ * por telefone, "@<telefone>" e <telefone>@s.whatsapp.net. O chamador escreve
+ * sempre "@<telefone>" no texto e aqui trocamos pelo que o grupo precisa.
+ * Telefone que não está no grupo fica como texto puro e vai em `naoEncontrados`.
+ */
+async function prepararMencoes(s, destino, texto, telefones) {
+  const pedidos = [...new Set((telefones || []).map((t) => String(t).replace(/\D/g, '')).filter(Boolean))]
+  if (!pedidos.length) return { texto, mentions: [], naoEncontrados: [] }
+  if (!ehGrupo(destino)) {
+    return { texto, mentions: pedidos.map((t) => `${t}@s.whatsapp.net`), naoEncontrados: [] }
+  }
+  const meta = await s.sock.groupMetadata(destino)
+  const porTelefone = new Map()
+  for (const p of meta.participants || []) {
+    const id = p.id || ''
+    let telefone = null
+    if (id.endsWith('@s.whatsapp.net')) telefone = soNumero(id)
+    else if (typeof p.phoneNumber === 'string' && p.phoneNumber.includes('@')) telefone = soNumero(p.phoneNumber)
+    else {
+      try {
+        const pn = await s.sock.signalRepository?.lidMapping?.getPNForLID?.(id)
+        if (typeof pn === 'string' && pn.includes('@')) telefone = soNumero(pn)
+      } catch { /* sem mapa */ }
+    }
+    if (telefone) porTelefone.set(telefone, id)
+  }
+  const mentions = []
+  const naoEncontrados = []
+  let saida = texto
+  for (const t of pedidos) {
+    const jid = porTelefone.get(t)
+    if (!jid) { naoEncontrados.push(t); continue }
+    mentions.push(jid)
+    const marcador = `@${soNumero(jid)}`
+    saida = saida.split(`@${t}`).join(marcador)
+  }
+  return { texto: saida, mentions, naoEncontrados }
+}
+
 app.post('/sessoes/:id/enviar', async (req, res) => {
   const s = sessaoPronta(req, res)
   if (!s) return
@@ -598,8 +640,10 @@ app.post('/sessoes/:id/enviar', async (req, res) => {
   if (!destino || !texto) return res.status(422).json({ ok: false, erro: 'faltou o destinatário ou o texto' })
 
   try {
-    const r = await s.sock.sendMessage(destino, { text: texto }, { quoted: citada(req, destino) })
-    res.json({ ok: true, id: r?.key?.id })
+    const m = await prepararMencoes(s, destino, texto, req.body?.mencionar)
+    const conteudo = m.mentions.length ? { text: m.texto, mentions: m.mentions } : { text: texto }
+    const r = await s.sock.sendMessage(destino, conteudo, { quoted: citada(req, destino) })
+    res.json({ ok: true, id: r?.key?.id, mencionados: m.mentions.length, naoEncontrados: m.naoEncontrados })
   } catch (e) {
     log.error({ erro: e.message }, 'falha ao enviar')
     res.status(500).json({ ok: false, erro: e.message })
